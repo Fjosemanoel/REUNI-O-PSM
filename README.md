@@ -1,4 +1,10 @@
-# PSM Analytics Pro 2.18.14
+# PSM Analytics Pro 2.18.15
+
+## Correção 2.18.15 — Equipamento na Programação diária
+
+- Os cartões QPP e Rotina da Programação diária agora mostram o equipamento entre a área e a oficina.
+- Para códigos completos, é exibida somente a abreviação após o terceiro hífen. Exemplo: `4053-07-07P1-P1N32` aparece como `P1N32`.
+- Equipamentos que já estão abreviados e não possuem três hífens continuam sendo mostrados integralmente.
 
 ## Correção 2.18.14 — Áreas selecionadas e Programação diária preservada
 

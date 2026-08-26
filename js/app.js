@@ -1303,6 +1303,11 @@ function dailyLaborValue(order){
   const duration=num(order.duracao),hh=num(order.hh);
   return duration>0&&hh>0?Math.max(1,Math.round(hh/duration)):0;
 }
+function dailyEquipmentAbbreviation(value){
+  const equipment=normalize(value);if(!equipment)return'';
+  const parts=equipment.split('-');
+  return parts.length>3?normalize(parts.slice(3).join('-')):equipment;
+}
 function dailyObservationKey(order,day){
   return `${Number(state.dailySelectedWeek)||0}:${normalize(day?.date)||'sem-data'}:${order.id}`;
 }
@@ -1313,12 +1318,13 @@ function dailyOrderCard(order,day){
   const observationKey=dailyObservationKey(order,day);
   const dailyObservation=state.dailyObservations[observationKey]||'';
   const promanType=upper(order.promanType);
+  const equipment=dailyEquipmentAbbreviation(order.equipamento);
   const badges=order.isProman
     ?`<span class="daily-badge is-proman">PROMAN</span>${promanType==='SEGURANÇA'?'<span class="daily-badge is-safety">SEGURANÇA</span>':promanType==='OPORTUNIDADE'?'<span class="daily-badge is-opportunity">OPORTUNIDADE</span>':''}`
     :`<span class="daily-badge ${qppValue(order)==='QPP'?'is-qpp':'is-routine'}">${qppValue(order)}</span>`;
   const meta=order.isProman
     ?`${order.area||'PROMAN'} · ${order.equipamento||'Sem TAG'} · ${order.responsavel||'Sem responsável'}`
-    :`${order.area||'Sem área'} · ${order.oficina||'Sem oficina'} · ${fmtNum.format(order.hh)} HH`;
+    :`${order.area||'Sem área'}${equipment?` · ${equipment}`:''} · ${order.oficina||'Sem oficina'} · ${fmtNum.format(order.hh)} HH`;
   const detail=order.isProman
     ?`<small class="daily-order-labor"><b>Tipo:</b> ${escapeHtml(promanType||'NÃO')}</small>`
     :`<small class="daily-order-labor"><b>Mão de obra:</b> ${escapeHtml(laborText)}</small>`;
