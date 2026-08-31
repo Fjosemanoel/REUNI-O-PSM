@@ -273,16 +273,20 @@
       state.plants[key] = {
         ...emptyPlant(),
         ...source,
-        records: Array.isArray(source.records) ? source.records.map((record, index) => ({
-          ...record,
-          id: normalize(record.id) || recordId(record, index),
-          plant: key,
-          source: record.source === 'manual' ? 'manual' : 'imported',
-          activityType: upper(record.activityType || 'NÃO'),
-          completionDate: parseExcelDate(record.completionDate),
-          status: automaticStatus(record.deadline, record.status),
-          realizado: /CONCLU/.test(upper(record.status))
-        })) : [],
+        records: Array.isArray(source.records) ? source.records.map((record, index) => {
+          const completionDate = parseExcelDate(record.completionDate);
+          const completed = Boolean(completionDate) || record.realizado === true || /CONCLU/.test(upper(record.status));
+          return {
+            ...record,
+            id: normalize(record.id) || recordId(record, index),
+            plant: key,
+            source: record.source === 'manual' ? 'manual' : 'imported',
+            activityType: upper(record.activityType || 'NÃO'),
+            completionDate,
+            status: completed ? 'CONCLUÍDA' : automaticStatus(record.deadline, record.status),
+            realizado: completed
+          };
+        }) : [],
         filters: {
           search: normalize(source.filters?.search),
           status: filterValues(source.filters?.status).map(upper),
@@ -388,9 +392,46 @@
         plant: plantKey,
         source: 'imported'
       };
+      if (record.completionDate || /CONCLU/.test(record.status)) {
+        record.status = 'CONCLUÍDA';
+        record.realizado = true;
+      }
       record.id = recordId(record, index);
       return record;
     }).filter(record => record.date || record.tag || record.what || record.who || record.os || record.notes);
+  }
+
+  function importedRecordIdentity(record) {
+    const os = plain(record.os);
+    if (os) return `OS|${os}`;
+    return `AÇÃO|${plain(record.tag)}|${plain(record.what)}|${parseExcelDate(record.date)}`;
+  }
+
+  function mergeImportedRecord(record, previous) {
+    if (!previous) return record;
+    const previousStatus = upper(previous.status);
+    const completed = Boolean(parseExcelDate(previous.completionDate)) || previous.realizado === true || /CONCLU/.test(previousStatus);
+    const manuallyChanged = Boolean(previous.updatedAt);
+    const merged = {
+      ...record,
+      id: previous.id || record.id,
+      createdAt: previous.createdAt,
+      updatedAt: previous.updatedAt,
+      activityType: manuallyChanged ? (previous.activityType || record.activityType) : record.activityType,
+      notes: manuallyChanged ? previous.notes : record.notes
+    };
+    if (completed) {
+      merged.status = 'CONCLUÍDA';
+      merged.realizado = true;
+      merged.completionDate = parseExcelDate(previous.completionDate) || parseExcelDate(record.completionDate);
+      merged.statusBeforeCompletion = previous.statusBeforeCompletion;
+    } else if (manuallyChanged) {
+      merged.status = previous.status;
+      merged.realizado = previous.realizado === true;
+      merged.completionDate = parseExcelDate(previous.completionDate);
+      merged.statusBeforeCompletion = previous.statusBeforeCompletion;
+    }
+    return merged;
   }
 
   async function importWorkbook(file, plantKey = state.activePlant) {
@@ -401,7 +442,8 @@
     const records = parseWorkbook(workbook, targetPlant);
     const plant = state.plants[targetPlant];
     const manualRecords = plant.records.filter(record => record.source === 'manual');
-    plant.records = [...records, ...manualRecords];
+    const previousImported = new Map(plant.records.filter(record => record.source !== 'manual').map(record => [importedRecordIdentity(record), record]));
+    plant.records = [...records.map(record => mergeImportedRecord(record, previousImported.get(importedRecordIdentity(record)))), ...manualRecords];
     plant.fileName = file.name;
     plant.importedAt = new Date().toISOString();
     plant.filters = { search: '', status: [], year: [], week: [] };
@@ -583,8 +625,9 @@
   function refreshAutomaticStatuses() {
     let changed = false;
     Object.values(state.plants).forEach(plant => plant.records.forEach(record => {
-      const next = automaticStatus(record.deadline, record.status);
-      if (next !== record.status) { record.status = next; changed = true; }
+      const completed = Boolean(parseExcelDate(record.completionDate)) || record.realizado === true || /CONCLU/.test(upper(record.status));
+      const next = completed ? 'CONCLUÍDA' : automaticStatus(record.deadline, record.status);
+      if (next !== record.status || completed !== (record.realizado === true)) { record.status = next; record.realizado = completed; changed = true; }
     }));
     if (changed) save();
   }

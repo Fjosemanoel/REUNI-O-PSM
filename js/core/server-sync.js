@@ -21,6 +21,7 @@
   let lastSavedFingerprint = '';
   let lastRevision = 0;
   let lastUpdatedAt = '';
+  let baseSnapshot = null;
 
   function emit(state, text, extra = {}) {
     global.dispatchEvent(new CustomEvent('psm:sync-status', {
@@ -55,7 +56,129 @@
     try { return JSON.stringify(snapshot); } catch { return ''; }
   }
 
-  async function fetchLatest(options = {}) {
+  function cloneSnapshot(value) {
+    if (value === undefined) return undefined;
+    try { return global.structuredClone ? global.structuredClone(value) : JSON.parse(JSON.stringify(value)); }
+    catch { return value; }
+  }
+
+  function isPlainObject(value) {
+    return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+  }
+
+  function valuesEqual(left, right) {
+    if (left === right) return true;
+    if (typeof left !== typeof right || left === null || right === null) return false;
+    if (Array.isArray(left) || Array.isArray(right)) {
+      return Array.isArray(left) && Array.isArray(right) && left.length === right.length && left.every((item, index) => valuesEqual(item, right[index]));
+    }
+    if (isPlainObject(left) && isPlainObject(right)) {
+      const leftKeys = Object.keys(left), rightKeys = Object.keys(right);
+      return leftKeys.length === rightKeys.length && leftKeys.every(key => Object.prototype.hasOwnProperty.call(right, key) && valuesEqual(left[key], right[key]));
+    }
+    return false;
+  }
+
+  function arrayItemKey(item, path) {
+    if (!isPlainObject(item)) return '';
+    if (clean(item.id)) return `ID:${clean(item.id)}`;
+    if (item.week !== undefined && item.week !== null) return `WEEK:${item.week}`;
+    if (clean(item.ordem)) return `ORDER:${clean(item.ordem).toUpperCase()}`;
+    if (clean(item.area) && clean(item.oficina)) return `CAPACITY:${clean(item.area).toUpperCase()}|${clean(item.oficina).toUpperCase()}`;
+    if (clean(item.date) && (clean(item.tag) || clean(item.what) || clean(item.os))) return `ACTION:${clean(item.date)}|${clean(item.tag).toUpperCase()}|${clean(item.what).toUpperCase()}|${clean(item.os).toUpperCase()}`;
+    if (path[path.length - 1] === 'days' && clean(item.date)) return `DAY:${clean(item.date)}`;
+    return '';
+  }
+
+  function keyedArrayMap(items, path) {
+    const map = new Map();
+    for (const item of items) {
+      const key = arrayItemKey(item, path);
+      if (!key || map.has(key)) return null;
+      map.set(key, item);
+    }
+    return map;
+  }
+
+  function mergeKeyedArrays(base, local, remote, path) {
+    const baseMap = keyedArrayMap(base, path), localMap = keyedArrayMap(local, path), remoteMap = keyedArrayMap(remote, path);
+    if (!baseMap || !localMap || !remoteMap) return cloneSnapshot(local);
+    const orderedKeys = [...remoteMap.keys(), ...localMap.keys()].filter((key, index, list) => list.indexOf(key) === index);
+    const merged = [];
+    orderedKeys.forEach(key => {
+      const hasBase = baseMap.has(key), hasLocal = localMap.has(key), hasRemote = remoteMap.has(key);
+      const baseValue = baseMap.get(key), localValue = localMap.get(key), remoteValue = remoteMap.get(key);
+      if (!hasLocal && !hasRemote) return;
+      if (!hasLocal) {
+        // Uma exclusão local só vence quando o outro usuário não alterou o mesmo registro.
+        if (!hasBase || !valuesEqual(remoteValue, baseValue)) merged.push(cloneSnapshot(remoteValue));
+        return;
+      }
+      if (!hasRemote) {
+        // Preserva uma edição local concorrente em vez de apagá-la silenciosamente.
+        if (!hasBase || !valuesEqual(localValue, baseValue)) merged.push(cloneSnapshot(localValue));
+        return;
+      }
+      merged.push(mergeSnapshotValue(baseValue, localValue, remoteValue, [...path, key]));
+    });
+    return merged;
+  }
+
+  function mergeSnapshotValue(base, local, remote, path = []) {
+    if (valuesEqual(local, remote)) return cloneSnapshot(local);
+    if (valuesEqual(local, base)) return cloneSnapshot(remote);
+    if (valuesEqual(remote, base)) return cloneSnapshot(local);
+    if (Array.isArray(local) && Array.isArray(remote)) {
+      const baseArray = Array.isArray(base) ? base : [];
+      const keyed = local.every(isPlainObject) && remote.every(isPlainObject) && baseArray.every(isPlainObject);
+      return keyed ? mergeKeyedArrays(baseArray, local, remote, path) : cloneSnapshot(local);
+    }
+    if (isPlainObject(local) && isPlainObject(remote)) {
+      const baseObject = isPlainObject(base) ? base : {};
+      const merged = {};
+      const keys = [...new Set([...Object.keys(baseObject), ...Object.keys(remote), ...Object.keys(local)])];
+      keys.forEach(key => {
+        const hasBase = Object.prototype.hasOwnProperty.call(baseObject, key);
+        const hasLocal = Object.prototype.hasOwnProperty.call(local, key);
+        const hasRemote = Object.prototype.hasOwnProperty.call(remote, key);
+        if (!hasLocal && !hasRemote) return;
+        if (!hasLocal) {
+          if (!hasBase || !valuesEqual(remote[key], baseObject[key])) merged[key] = cloneSnapshot(remote[key]);
+          return;
+        }
+        if (!hasRemote) {
+          if (!hasBase || !valuesEqual(local[key], baseObject[key])) merged[key] = cloneSnapshot(local[key]);
+          return;
+        }
+        merged[key] = mergeSnapshotValue(baseObject[key], local[key], remote[key], [...path, key]);
+      });
+      return merged;
+    }
+    // Se os dois alteraram exatamente o mesmo campo, prevalece a edição que está sendo enviada.
+    return cloneSnapshot(local);
+  }
+
+  function mergeSnapshots(base, local, remote) {
+    return mergeSnapshotValue(base || {}, local || {}, remote || {}, []);
+  }
+
+  function stabilizeMergedSnapshot(snapshot) {
+    const plants = snapshot?.proman?.plants;
+    if (!isPlainObject(plants)) return snapshot;
+    Object.values(plants).forEach(plant => {
+      if (!Array.isArray(plant?.records)) return;
+      plant.records.forEach(record => {
+        const status = clean(record?.status).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
+        if (clean(record?.completionDate) || record?.realizado === true || status.includes('CONCLU')) {
+          record.status = 'CONCLUÍDA';
+          record.realizado = true;
+        }
+      });
+    });
+    return snapshot;
+  }
+
+  async function readLatestRow() {
     if (!client || !config) return null;
     const { data, error } = await client
       .from(config.table)
@@ -63,6 +186,12 @@
       .eq('workspace_id', config.workspaceId)
       .maybeSingle();
     if (error) throw error;
+    return data || null;
+  }
+
+  async function fetchLatest(options = {}) {
+    if (!client || !config) return null;
+    const data = await readLatestRow();
     if (!data?.payload) return null;
 
     const revision = Number(data.revision) || 0;
@@ -70,6 +199,7 @@
     lastRevision = revision;
     lastUpdatedAt = data.updated_at || lastUpdatedAt;
     lastSavedFingerprint = fingerprint(data.payload);
+    baseSnapshot = cloneSnapshot(data.payload);
     pending = null;
 
     applyingRemote = true;
@@ -193,22 +323,37 @@
     }, config.pollIntervalMs);
   }
 
-  async function writeSnapshot(snapshot, updatedBy = '', snapshotFingerprint = '') {
+  async function writeSnapshot(snapshot, updatedBy = '', snapshotFingerprint = '', expectedRevision = lastRevision) {
     const row = {
       workspace_id: config.workspaceId,
       payload: snapshot,
       updated_by: clean(updatedBy).slice(0, 160) || null,
       client_id: clientId
     };
-    const { data, error } = await client
-      .from(config.table)
-      .upsert(row, { onConflict: 'workspace_id' })
-      .select('revision,updated_at')
-      .single();
+    let result;
+    if (expectedRevision > 0) {
+      result = await client
+        .from(config.table)
+        .update(row)
+        .eq('workspace_id', config.workspaceId)
+        .eq('revision', expectedRevision)
+        .select('revision,updated_at')
+        .maybeSingle();
+    } else {
+      result = await client
+        .from(config.table)
+        .upsert(row, { onConflict: 'workspace_id' })
+        .select('revision,updated_at')
+        .single();
+    }
+    const { data, error } = result;
     if (error) throw error;
+    if (!data && expectedRevision > 0) return { conflict: true };
 
     lastRevision = Number(data?.revision) || lastRevision;
+    lastUpdatedAt = data?.updated_at || lastUpdatedAt;
     lastSavedFingerprint = snapshotFingerprint || fingerprint(snapshot);
+    baseSnapshot = cloneSnapshot(snapshot);
     if (channel && realtimeConnected) {
       channel.send({
         type: 'broadcast',
@@ -216,7 +361,7 @@
         payload: { workspaceId: config.workspaceId, clientId, revision: lastRevision }
       }).catch(() => {});
     }
-    return data;
+    return { ...data, conflict: false };
   }
 
   function scheduleRetry() {
@@ -236,7 +381,8 @@
     pending = null;
     // A serialização de bases grandes acontece somente depois do debounce,
     // fora do clique/digitação que solicitou o salvamento.
-    const jobFingerprint = fingerprint(job.snapshot);
+    const localSnapshot = cloneSnapshot(job.snapshot);
+    const jobFingerprint = fingerprint(localSnapshot);
     if (!jobFingerprint || jobFingerprint === lastSavedFingerprint) {
       emit('online', `Dados sincronizados · revisão ${lastRevision}`, { revision: lastRevision });
       return false;
@@ -244,7 +390,37 @@
     saving = true;
     emit('saving', 'Salvando no servidor…');
     try {
-      await writeSnapshot(job.snapshot, job.updatedBy, jobFingerprint);
+      let mergedSnapshot = localSnapshot;
+      let mergeBase = cloneSnapshot(job.baseSnapshot) || {};
+      let saved = false;
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        const remoteRow = await readLatestRow();
+        const remoteSnapshot = cloneSnapshot(remoteRow?.payload) || {};
+        const remoteRevision = Number(remoteRow?.revision) || 0;
+        if (!valuesEqual(remoteSnapshot, mergeBase)) mergedSnapshot = mergeSnapshots(mergeBase, mergedSnapshot, remoteSnapshot);
+        mergedSnapshot = stabilizeMergedSnapshot(mergedSnapshot);
+        mergeBase = remoteSnapshot;
+        const mergedFingerprint = fingerprint(mergedSnapshot);
+        const result = await writeSnapshot(mergedSnapshot, job.updatedBy, mergedFingerprint, remoteRevision);
+        if (result?.conflict) continue;
+        saved = true;
+        break;
+      }
+      if (!saved) throw new Error('Outra atualização chegou ao mesmo tempo. Tentando novamente.');
+      if (!pending && !valuesEqual(mergedSnapshot, localSnapshot)) {
+        applyingRemote = true;
+        try {
+          await onSnapshot?.(cloneSnapshot(mergedSnapshot), {
+            initial: false,
+            merged: true,
+            revision: lastRevision,
+            updatedAt: lastUpdatedAt,
+            updatedBy: job.updatedBy || ''
+          });
+        } finally {
+          applyingRemote = false;
+        }
+      }
       emit('online', 'Dados salvos no servidor', { revision: lastRevision });
       return true;
     } catch (error) {
@@ -263,7 +439,7 @@
 
   function queueSave(snapshot, updatedBy = '') {
     if (!isConfigured() || applyingRemote || !snapshot) return false;
-    pending = { snapshot, updatedBy };
+    pending = { snapshot, updatedBy, baseRevision: lastRevision, baseSnapshot };
     if (!ready) return true;
     emit('saving', 'Alterações aguardando envio…');
     global.clearTimeout(saveTimer);

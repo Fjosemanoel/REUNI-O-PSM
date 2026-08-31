@@ -346,6 +346,27 @@ function normalizeDailyObservations(value){
   if(!value||typeof value!=='object'||Array.isArray(value))return{};
   return Object.fromEntries(Object.entries(value).map(([key,text])=>[String(key),String(text??'')]));
 }
+function lockDailyArchiveToFirstWeek(archive){
+  const lockedWeeks=new Map();
+  const orderedWeeks=Object.entries(archive).sort(([,a],[,b])=>{
+    const firstA=Object.keys(a||{}).sort()[0]||'9999-12-31';
+    const firstB=Object.keys(b||{}).sort()[0]||'9999-12-31';
+    return firstA.localeCompare(firstB);
+  });
+  orderedWeeks.forEach(([weekKey,days])=>{
+    Object.keys(days).forEach(date=>{
+      days[date]=days[date].filter(order=>{
+        const key=dailyArchiveOrderKey(order),lockedWeek=lockedWeeks.get(key);
+        if(lockedWeek&&lockedWeek!==weekKey)return false;
+        if(!lockedWeek)lockedWeeks.set(key,weekKey);
+        return true;
+      });
+      if(!days[date].length)delete days[date];
+    });
+    if(!Object.keys(days).length)delete archive[weekKey];
+  });
+  return archive;
+}
 function normalizeDailyOrderArchive(value){
   if(!value||typeof value!=='object'||Array.isArray(value))return{};
   const normalized={};
@@ -367,7 +388,7 @@ function normalizeDailyOrderArchive(value){
     });
     if(Object.keys(cleanDays).length)normalized[String(week)]=cleanDays;
   });
-  return normalized;
+  return lockDailyArchiveToFirstWeek(normalized);
 }
 function saveDailyPreferences(){
   try{localStorage.setItem(DAILY_PREFERENCES_KEY,JSON.stringify({week:state.dailySelectedWeek,planningWeek:automaticPlanningWeek(),day:state.dailySelectedDay,promanPlants:state.dailySelectedPromanPlants,offices:state.dailySelectedOffices}));}
@@ -1203,13 +1224,21 @@ function dailyArchiveSnapshot(order,week,date,existing=null){
     source:normalize(order?.source)||normalize(existing?.source)||'programacao',
     dailyArchived:true,dailyArchiveWeek:Number(week),dailyArchiveDate:date,
     dailyArchiveKey:dailyArchiveOrderKey(order)||dailyArchiveOrderKey(existing),
-    dailySourceId:normalize(order?.id)||normalize(existing?.dailySourceId)
+    dailySourceId:normalize(order?.id)||normalize(existing?.dailySourceId),
+    dailyArchivedAt:normalize(existing?.dailyArchivedAt)||normalize(order?.dailyArchivedAt)||new Date().toISOString()
   });
 }
 let dailyArchiveSaveTimer=0;
 function scheduleDailyArchiveSave(){
   clearTimeout(dailyArchiveSaveTimer);
   dailyArchiveSaveTimer=setTimeout(()=>{dailyArchiveSaveTimer=0;save();},250);
+}
+function dailyArchiveWeekForKey(archiveKey){
+  if(!archiveKey)return'';
+  for(const [weekKey,days] of Object.entries(state.dailyOrderArchive)){
+    if(Object.values(days||{}).some(orders=>Array.isArray(orders)&&orders.some(order=>dailyArchiveOrderKey(order)===archiveKey)))return weekKey;
+  }
+  return'';
 }
 function captureDailyWeekOrders(week,eligible){
   const weekKey=String(Number(week.week));
@@ -1228,13 +1257,15 @@ function captureDailyWeekOrders(week,eligible){
       .forEach(order=>{
         const key=dailyArchiveOrderKey(order);if(!key)return;
         const index=byKey.get(key),previous=index===undefined?null:next[index];
+        const lockedWeek=dailyArchiveWeekForKey(key);
+        if(!previous&&lockedWeek&&lockedWeek!==weekKey)return;
         const snapshot=dailyArchiveSnapshot(order,week.week,date,previous);
         if(!previous){byKey.set(key,next.length);next.push(snapshot);changed=true;}
         else if(JSON.stringify(previous)!==JSON.stringify(snapshot)){next[index]=snapshot;changed=true;}
       });
     if(next.length)nextDays[date]=next;
   });
-  if(changed||state.dailyOrderArchive[weekKey]!==stored){state.dailyOrderArchive[weekKey]=nextDays;scheduleDailyArchiveSave();}
+  if(changed){state.dailyOrderArchive[weekKey]=nextDays;scheduleDailyArchiveSave();}
   return nextDays;
 }
 function captureSelectedDailyWeekOrders(){

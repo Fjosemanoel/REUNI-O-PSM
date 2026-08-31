@@ -1,4 +1,14 @@
-# PSM Analytics Pro 2.18.15
+# PSM Analytics Pro 2.18.16
+
+## Correção 2.18.16 — Semana travada, PROMAN concluída e uso simultâneo
+
+- Cada ordem QPP ou Rotina fica vinculada somente à primeira semana em que foi colocada na Programação diária.
+- Cópias antigas da mesma ordem em semanas futuras são removidas automaticamente ao carregar os dados.
+- Na PROMAN, uma data de conclusão ou marcação como concluída sempre prevalece sobre o prazo vencido.
+- Reimportar uma planilha PROMAN preserva status, conclusão, tipo e observações alterados no sistema.
+- A sincronização agora usa controle de revisão e mesclagem por registro e por campo.
+- Alterações simultâneas feitas por usuários diferentes são combinadas antes do envio, evitando que uma base antiga apague o trabalho de outra pessoa.
+- Em uma disputa entre prazo vencido e conclusão, a conclusão é preservada.
 
 ## Correção 2.18.15 — Equipamento na Programação diária
 
