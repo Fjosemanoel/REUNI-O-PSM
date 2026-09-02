@@ -6,6 +6,7 @@
   const REMOVED_ACTIVITY_TYPES_KEY = 'psm-proman-removed-activity-types-v1';
   const ACCESS_FILTERS_KEY = 'psm-proman-access-filters-v1';
   const PAGE_SIZE = 40;
+  const BACKLOG_PAGE_SIZE = 80;
   const PLANT_CONFIG = {
     britagem: { label: 'PROMAN BRITAGEM', sheet: 'PROMAN - BRT' },
     fabrica: { label: 'PROMAN FÁBRICA', sheet: 'PROMAN - FAB' }
@@ -27,6 +28,7 @@
     panelPage: 1,
     backlogFilters: { plant: [], search: '', status: [], type: [], week: [], year: [] },
     backlogSort: { key: 'date', direction: 'desc' },
+    backlogPage: 1,
     charts: {}
   };
   let panelSearchTimer = 0;
@@ -268,6 +270,7 @@
       key: normalize(payload.backlogSort?.key) || 'date',
       direction: payload.backlogSort?.direction === 'asc' ? 'asc' : 'desc'
     };
+    state.backlogPage = 1;
     Object.keys(PLANT_CONFIG).forEach(key => {
       const source = payload.plants?.[key] || {};
       state.plants[key] = {
@@ -296,9 +299,6 @@
         page: 1
       };
     });
-    const restoredRecords = allBacklogRecords();
-    reconcileContextualFilters(restoredRecords, state.panelFilters, false);
-    reconcileContextualFilters(restoredRecords, state.backlogFilters, true);
     save();
     if (shouldRender) render();
   }
@@ -706,8 +706,10 @@
     setTimeout(() => $('#promanActivityTag')?.focus(), 0);
   }
 
-  function findPromanRecord(id) {
-    for (const plantKey of Object.keys(PLANT_CONFIG)) {
+  function findPromanRecord(id, plantHint = '') {
+    const preferredPlant = PLANT_CONFIG[plantHint] ? plantHint : '';
+    const plantKeys = preferredPlant ? [preferredPlant, ...Object.keys(PLANT_CONFIG).filter(key => key !== preferredPlant)] : Object.keys(PLANT_CONFIG);
+    for (const plantKey of plantKeys) {
       const index = state.plants[plantKey].records.findIndex(record => record.id === id);
       if (index >= 0) return { plantKey, index, record: state.plants[plantKey].records[index] };
     }
@@ -718,8 +720,8 @@
     event.preventDefault();
     if (document.body.dataset.appMode === 'viewer') return;
     const id = normalize($('#promanActivityId').value);
-    const existing = id ? findPromanRecord(id) : null;
     const plantKey = $('#promanActivityPlant').value === 'fabrica' ? 'fabrica' : 'britagem';
+    const existing = id ? findPromanRecord(id, plantKey) : null;
     const requestedStatus = $('#promanActivityStatus').value;
     const record = {
       id: existing?.record.id || `proman-manual-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -775,7 +777,6 @@
     const filters = state.backlogFilters;
     $('#promanBacklogSearch').value = filters.search;
     const allRecords = allBacklogRecords();
-    const filtersChanged = reconcileContextualFilters(allRecords, filters, true);
     const plantOptions = contextualFacetOptions(allRecords, filters, 'plant', true);
     const weekOptionsList = contextualFacetOptions(allRecords, filters, 'week', true);
     const yearOptions = contextualFacetOptions(allRecords, filters, 'year', true);
@@ -786,28 +787,35 @@
     renderMultiSelect('promanBacklogYear', yearOptions, filters.year, 'TODOS OS ANOS');
     renderMultiSelect('promanBacklogStatus', statusOptions, filters.status, 'TODOS OS STATUS');
     renderMultiSelect('promanBacklogType', typeOptions, filters.type, 'TODOS OS TIPOS');
-    if (filtersChanged) save();
     const records = filteredBacklogRecords();
     updateBacklogSortHeaders();
     $('#promanBacklogTotal').textContent = records.length.toLocaleString('pt-BR');
     $('#promanBacklogOpen').textContent = records.filter(record => !isCompleted(record) && !isCanceled(record)).length.toLocaleString('pt-BR');
     $('#promanBacklogOverdue').textContent = records.filter(isOverdue).length.toLocaleString('pt-BR');
+    const pages = Math.max(1, Math.ceil(records.length / BACKLOG_PAGE_SIZE));
+    state.backlogPage = Math.min(Math.max(1, state.backlogPage), pages);
+    const pageStart = (state.backlogPage - 1) * BACKLOG_PAGE_SIZE;
+    const pageRows = records.slice(pageStart, pageStart + BACKLOG_PAGE_SIZE);
+    const pageInfo = $('#promanBacklogPageInfo'), prevButton = $('#promanBacklogPrevPage'), nextButton = $('#promanBacklogNextPage');
+    if (pageInfo) pageInfo.textContent = `${state.backlogPage} / ${pages} · ${records.length.toLocaleString('pt-BR')} ATIVIDADE(S)`;
+    if (prevButton) prevButton.disabled = state.backlogPage <= 1;
+    if (nextButton) nextButton.disabled = state.backlogPage >= pages;
     const viewer = document.body.dataset.appMode === 'viewer';
-    const inlineText = (record, field, value) => viewer ? escapeHtml(value || '—') : `<span class="proman-inline-value" contenteditable="true" data-proman-inline-id="${escapeHtml(record.id)}" data-proman-inline-field="${field}" data-proman-inline-before="${escapeHtml(value || '')}" role="textbox">${escapeHtml(value || '—')}</span>`;
-    $('#promanBacklogBody').innerHTML = records.length ? records.map((record, index) => `<tr>
-      <td>${index + 1}</td>
-      <td>${viewer ? `<strong>${escapeHtml(PLANT_CONFIG[record.plant].label.replace('PROMAN ', ''))}</strong>` : `<select class="proman-inline-select" data-proman-plant-id="${escapeHtml(record.id)}"><option value="britagem" ${record.plant==='britagem'?'selected':''}>BRITAGEM</option><option value="fabrica" ${record.plant==='fabrica'?'selected':''}>FÁBRICA</option></select>`}</td>
-      <td>${viewer ? escapeHtml(formatDate(record.date)) : `<input type="date" class="proman-inline-date" data-proman-date-id="${escapeHtml(record.id)}" data-proman-date-field="date" value="${escapeHtml(record.date || '')}">`}</td>
+    const inlineText = (record, field, value) => viewer ? escapeHtml(value || '—') : `<span class="proman-inline-value" contenteditable="true" data-proman-inline-id="${escapeHtml(record.id)}" data-proman-inline-plant="${escapeHtml(record.plant)}" data-proman-inline-field="${field}" data-proman-inline-before="${escapeHtml(value || '')}" role="textbox">${escapeHtml(value || '—')}</span>`;
+    $('#promanBacklogBody').innerHTML = pageRows.length ? pageRows.map((record, index) => `<tr>
+      <td>${pageStart + index + 1}</td>
+      <td>${viewer ? `<strong>${escapeHtml(PLANT_CONFIG[record.plant].label.replace('PROMAN ', ''))}</strong>` : `<select class="proman-inline-select" data-proman-plant-id="${escapeHtml(record.id)}" data-proman-current-plant="${escapeHtml(record.plant)}"><option value="britagem" ${record.plant==='britagem'?'selected':''}>BRITAGEM</option><option value="fabrica" ${record.plant==='fabrica'?'selected':''}>FÁBRICA</option></select>`}</td>
+      <td>${viewer ? escapeHtml(formatDate(record.date)) : `<input type="date" class="proman-inline-date" data-proman-date-id="${escapeHtml(record.id)}" data-proman-date-plant="${escapeHtml(record.plant)}" data-proman-date-field="date" value="${escapeHtml(record.date || '')}">`}</td>
       <td><strong>${inlineText(record, 'tag', record.tag)}</strong></td>
       <td class="proman-what" title="${escapeHtml(record.what || '—')}">${inlineText(record, 'what', record.what)}</td>
       <td>${inlineText(record, 'who', record.who)}</td>
-      <td>${viewer ? escapeHtml(formatDate(record.deadline)) : `<input type="date" class="proman-inline-date" data-proman-date-id="${escapeHtml(record.id)}" data-proman-date-field="deadline" value="${escapeHtml(record.deadline || '')}">`}</td>
-      <td>${viewer ? escapeHtml(formatDate(record.completionDate)) : `<input type="date" class="proman-completion-date" data-proman-completion-id="${escapeHtml(record.id)}" value="${escapeHtml(record.completionDate || '')}" aria-label="Data de conclusão da atividade ${escapeHtml(record.tag || record.what)}">`}</td>
+      <td>${viewer ? escapeHtml(formatDate(record.deadline)) : `<input type="date" class="proman-inline-date" data-proman-date-id="${escapeHtml(record.id)}" data-proman-date-plant="${escapeHtml(record.plant)}" data-proman-date-field="deadline" value="${escapeHtml(record.deadline || '')}">`}</td>
+      <td>${viewer ? escapeHtml(formatDate(record.completionDate)) : `<input type="date" class="proman-completion-date" data-proman-completion-id="${escapeHtml(record.id)}" data-proman-completion-plant="${escapeHtml(record.plant)}" value="${escapeHtml(record.completionDate || '')}" aria-label="Data de conclusão da atividade ${escapeHtml(record.tag || record.what)}">`}</td>
       <td>${viewer ? `<span class="proman-status ${statusClass(record.status)}">${escapeHtml(record.status)}</span>` : `<select class="proman-status-select ${statusClass(record.status)}" style="${statusInlineStyle(record.status)}" data-proman-status-id="${escapeHtml(record.id)}" data-proman-status-plant="${escapeHtml(record.plant)}" aria-label="Alterar status da atividade ${escapeHtml(record.tag || record.what)}">${statusOptionsHtml(record.status)}</select>`}</td>
-      <td>${viewer ? `<span class="proman-activity-type">${escapeHtml(record.activityType || 'NÃO')}</span>` : `<select class="proman-status-select proman-type-select" data-proman-type-id="${escapeHtml(record.id)}" aria-label="Alterar tipo da atividade ${escapeHtml(record.tag || record.what)}">${activityTypeOptionsHtml(record.activityType)}</select>`}</td>
+      <td>${viewer ? `<span class="proman-activity-type">${escapeHtml(record.activityType || 'NÃO')}</span>` : `<select class="proman-status-select proman-type-select" data-proman-type-id="${escapeHtml(record.id)}" data-proman-type-plant="${escapeHtml(record.plant)}" aria-label="Alterar tipo da atividade ${escapeHtml(record.tag || record.what)}">${activityTypeOptionsHtml(record.activityType)}</select>`}</td>
       <td>${inlineText(record, 'os', record.os)}</td>
       <td class="proman-notes" title="${escapeHtml(record.notes || '—')}">${inlineText(record, 'notes', record.notes)}</td>
-      <td><div class="proman-row-actions"><button type="button" data-proman-edit="${escapeHtml(record.id)}">EDITAR</button><button type="button" class="danger ghost" data-proman-delete="${escapeHtml(record.id)}">EXCLUIR</button></div></td>
+      <td><div class="proman-row-actions"><button type="button" data-proman-edit="${escapeHtml(record.id)}" data-proman-edit-plant="${escapeHtml(record.plant)}">EDITAR</button><button type="button" class="danger ghost" data-proman-delete="${escapeHtml(record.id)}" data-proman-delete-plant="${escapeHtml(record.plant)}">EXCLUIR</button></div></td>
     </tr>`).join('') : '<tr><td colspan="13" class="proman-empty">NENHUMA ATIVIDADE IMPORTADA OU MANUAL COM STATUS DE BACKLOG FOI ENCONTRADA.</td></tr>';
   }
 
@@ -840,7 +848,13 @@
     if (!container) return;
     const items = values.map(item => typeof item === 'object' ? item : { value: item, label: item });
     const available = new Set(items.map(item => normalize(item.value)));
-    const active = filterValues(selected).filter(value => available.has(normalize(value)));
+    const active = filterValues(selected);
+    active.forEach(value => {
+      if (available.has(normalize(value))) return;
+      const label = PLANT_CONFIG[value]?.label.replace('PROMAN ', '') || value;
+      items.push({ value, label });
+      available.add(normalize(value));
+    });
     const activeSet = new Set(active.map(normalize));
     const button = container.querySelector('.proman-multi-button');
     const allInput = container.querySelector('[data-proman-all]');
@@ -866,7 +880,6 @@
   function renderHeader() {
     const filters = state.panelFilters;
     const sourceRecords = allBacklogRecords();
-    const filtersChanged = reconcileContextualFilters(sourceRecords, filters, false);
     const selectedPlants = filterValues(filters.plant);
     document.querySelectorAll('[data-proman-tab]').forEach(button => {
       const active = selectedPlants.length === 1 && button.dataset.promanTab === selectedPlants[0];
@@ -882,7 +895,6 @@
     renderMultiSelect('promanWeekFilter', weekOptionsList, filters.week, 'TODAS AS SEMANAS');
     renderMultiSelect('promanStatusFilter', statusOptions, filters.status, 'TODOS OS STATUS');
     renderMultiSelect('promanYearFilter', yearOptions, filters.year, 'TODOS OS ANOS');
-    if (filtersChanged) save();
     renderImportStatus();
   }
 
@@ -1181,7 +1193,7 @@
     wirePromanMulti('promanPlantFilter', values => { state.panelFilters.plant = values; state.panelPage = 1; save(); render(); });
     wirePromanMulti('promanWeekFilter', values => { state.panelFilters.week = values; state.panelPage = 1; save(); render(); });
     wirePromanMulti('promanStatusFilter', values => { state.panelFilters.status = values; state.panelPage = 1; save(); render(); });
-    wirePromanMulti('promanYearFilter', values => { state.panelFilters.year = values; reconcileContextualFilters(allBacklogRecords(), state.panelFilters, false); state.panelPage = 1; save(); render(); });
+    wirePromanMulti('promanYearFilter', values => { state.panelFilters.year = values; state.panelPage = 1; save(); render(); });
     $('#btnPromanClearFilters')?.addEventListener('click', () => { state.panelFilters = { plant: [], search: '', status: [], year: [], week: [] }; state.panelPage = 1; save(); render(); });
     $('#promanPrevPage')?.addEventListener('click', () => { state.panelPage--; renderTable(filteredRecords()); });
     $('#promanNextPage')?.addEventListener('click', () => { state.panelPage++; renderTable(filteredRecords()); });
@@ -1218,18 +1230,22 @@
     $('#btnPromanNewFromBacklog')?.addEventListener('click', () => openActivityForm());
     $('#promanBacklogSearch')?.addEventListener('input', event => {
       state.backlogFilters.search = event.target.value;
+      state.backlogPage = 1;
       scheduleBacklogSearch();
     });
-    wirePromanMulti('promanBacklogPlant', values => { state.backlogFilters.plant = values; save(); renderBacklog(); });
-    wirePromanMulti('promanBacklogWeek', values => { state.backlogFilters.week = values; save(); renderBacklog(); });
-    wirePromanMulti('promanBacklogYear', values => { state.backlogFilters.year = values; reconcileContextualFilters(allBacklogRecords(), state.backlogFilters, true); save(); renderBacklog(); });
-    wirePromanMulti('promanBacklogStatus', values => { state.backlogFilters.status = values; save(); renderBacklog(); });
-    wirePromanMulti('promanBacklogType', values => { state.backlogFilters.type = values; save(); renderBacklog(); });
+    wirePromanMulti('promanBacklogPlant', values => { state.backlogFilters.plant = values; state.backlogPage = 1; save(); renderBacklog(); });
+    wirePromanMulti('promanBacklogWeek', values => { state.backlogFilters.week = values; state.backlogPage = 1; save(); renderBacklog(); });
+    wirePromanMulti('promanBacklogYear', values => { state.backlogFilters.year = values; state.backlogPage = 1; save(); renderBacklog(); });
+    wirePromanMulti('promanBacklogStatus', values => { state.backlogFilters.status = values; state.backlogPage = 1; save(); renderBacklog(); });
+    wirePromanMulti('promanBacklogType', values => { state.backlogFilters.type = values; state.backlogPage = 1; save(); renderBacklog(); });
     $('#btnPromanBacklogClearFilters')?.addEventListener('click', () => {
       state.backlogFilters = { plant: [], search: '', status: [], type: [], week: [], year: [] };
+      state.backlogPage = 1;
       save();
       renderBacklog();
     });
+    $('#promanBacklogPrevPage')?.addEventListener('click', () => { state.backlogPage--; renderBacklog(); });
+    $('#promanBacklogNextPage')?.addEventListener('click', () => { state.backlogPage++; renderBacklog(); });
     $('.proman-backlog-table thead')?.addEventListener('click', event => {
       const button = event.target.closest('[data-proman-backlog-sort]');
       if (!button) return;
@@ -1237,12 +1253,13 @@
       if (state.backlogSort.key === key) state.backlogSort.direction = state.backlogSort.direction === 'desc' ? 'asc' : 'desc';
       else state.backlogSort = { key, direction: 'desc' };
       save();
+      state.backlogPage = 1;
       renderBacklog();
     });
     $('#promanBacklogBody')?.addEventListener('change', event => {
       const typeSelect = event.target.closest('[data-proman-type-id]');
       if (typeSelect && document.body.dataset.appMode !== 'viewer') {
-        const found = findPromanRecord(typeSelect.dataset.promanTypeId);
+        const found = findPromanRecord(typeSelect.dataset.promanTypeId, typeSelect.dataset.promanTypePlant);
         if (!found) return;
         found.record.activityType = upper(typeSelect.value) || 'NÃO';
         found.record.updatedAt = new Date().toISOString(); save(); updateActivityTypeOptions(); render();
@@ -1251,7 +1268,7 @@
       }
       const plantSelect = event.target.closest('[data-proman-plant-id]');
       if (plantSelect && document.body.dataset.appMode !== 'viewer') {
-        const found = findPromanRecord(plantSelect.dataset.promanPlantId);
+        const found = findPromanRecord(plantSelect.dataset.promanPlantId, plantSelect.dataset.promanCurrentPlant);
         const nextPlant = plantSelect.value === 'fabrica' ? 'fabrica' : 'britagem';
         if (!found) return;
         const record = found.record;
@@ -1263,7 +1280,7 @@
       }
       const dateInput = event.target.closest('[data-proman-date-id]');
       if (dateInput && document.body.dataset.appMode !== 'viewer') {
-        const found = findPromanRecord(dateInput.dataset.promanDateId);
+        const found = findPromanRecord(dateInput.dataset.promanDateId, dateInput.dataset.promanDatePlant);
         const field = dateInput.dataset.promanDateField;
         if (!found || !['date', 'deadline'].includes(field)) return;
         found.record[field] = parseExcelDate(dateInput.value);
@@ -1274,7 +1291,7 @@
       }
       const completionInput = event.target.closest('[data-proman-completion-id]');
       if (completionInput && document.body.dataset.appMode !== 'viewer') {
-        const found = findPromanRecord(completionInput.dataset.promanCompletionId);
+        const found = findPromanRecord(completionInput.dataset.promanCompletionId, completionInput.dataset.promanCompletionPlant);
         if (!found) return;
         const change = applyPromanCompletionDate(found.record, completionInput.value);
         save();
@@ -1285,7 +1302,7 @@
       }
       const select = event.target.closest('[data-proman-status-id]');
       if (!select || document.body.dataset.appMode === 'viewer') return;
-      const found = findPromanRecord(select.dataset.promanStatusId);
+      const found = findPromanRecord(select.dataset.promanStatusId, select.dataset.promanStatusPlant);
       if (!found) return;
       const change = applyPromanStatus(found.record, select.value);
       save();
@@ -1297,7 +1314,7 @@
       if (document.body.dataset.appMode === 'viewer') return;
       const target = event.target.closest?.('[data-proman-inline-id][contenteditable="true"]');
       if (!target) return;
-      const found = findPromanRecord(target.dataset.promanInlineId);
+      const found = findPromanRecord(target.dataset.promanInlineId, target.dataset.promanInlinePlant);
       const field = target.dataset.promanInlineField;
       if (!found || !['tag', 'what', 'who', 'activityType', 'os', 'notes'].includes(field)) return;
       const before = normalize(target.dataset.promanInlineBefore);
@@ -1316,15 +1333,17 @@
     });
     $('#promanBacklogBody')?.addEventListener('click', event => {
       if (document.body.dataset.appMode === 'viewer') return;
-      const editId = event.target.closest('[data-proman-edit]')?.dataset.promanEdit;
+      const editButton = event.target.closest('[data-proman-edit]');
+      const editId = editButton?.dataset.promanEdit;
       if (editId) {
-        const found = findPromanRecord(editId);
+        const found = findPromanRecord(editId, editButton.dataset.promanEditPlant);
         if (found) openActivityForm({ ...found.record, plant: found.plantKey });
         return;
       }
-      const deleteId = event.target.closest('[data-proman-delete]')?.dataset.promanDelete;
+      const deleteButton = event.target.closest('[data-proman-delete]');
+      const deleteId = deleteButton?.dataset.promanDelete;
       if (!deleteId) return;
-      const found = findPromanRecord(deleteId);
+      const found = findPromanRecord(deleteId, deleteButton.dataset.promanDeletePlant);
       if (!found || !confirm(`Excluir a atividade ${found.record.tag || found.record.what || ''} do backlog PROMAN?`)) return;
       state.plants[found.plantKey].records.splice(found.index, 1);
       save();

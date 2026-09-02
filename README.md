@@ -1,4 +1,12 @@
-# PSM Analytics Pro 2.18.16
+# PSM Analytics Pro 2.18.17
+
+## Correção 2.18.17 — conclusão PROMAN e Backlog mais leve
+
+- Alterar o status para `CONCLUÍDA` grava a data de conclusão, marca a atividade como realizada e a retira imediatamente de filtros como `ATRASADA`.
+- Informar diretamente a data de conclusão também força o status `CONCLUÍDA`, mesmo quando o prazo já venceu.
+- O filtro selecionado não é mais apagado automaticamente quando a última atividade correspondente muda de status.
+- Registros com o mesmo identificador na Fábrica e na Britagem são atualizados na unidade correta.
+- O Backlog PROMAN passou a carregar 80 atividades por página, reduzindo travamentos durante as alterações.
 
 ## Correção 2.18.16 — Semana travada, PROMAN concluída e uso simultâneo
 
