@@ -19,7 +19,7 @@ const PRESENTATION_SESSION_KEY='psm-presentation-session-v1';
 const DAILY_PREFERENCES_KEY='psm-daily-preferences-v1';
 const PRESENTATION_SESSION_DURATION=24*60*60*1000;
 let activeAdminUserId='';
-const VIEWER_ALLOWED_VIEWS=new Set(['dashboard','ordens','programacao','quadro','ataFab','ataBrit','proman','promanBacklog','promanAtaFabrica','promanAtaBritagem']);
+const VIEWER_ALLOWED_VIEWS=new Set(['dashboard','ordens','programacao','quadro','ataFab','ataBrit','ata3','proman','promanBacklog','promanAtaFabrica','promanAtaBritagem']);
 
 // Impede que uma atualização, fechamento ou saída acidental interrompa a reunião.
 window.addEventListener('beforeunload',event=>{
@@ -86,8 +86,8 @@ function enforceViewerControls(root=document){
   root.querySelectorAll?.('#ordersBody select,#ordersBody input').forEach(control=>{control.disabled=true;control.tabIndex=-1;});
   root.querySelectorAll?.('#quadroView textarea[data-qpp-field]').forEach(control=>{control.readOnly=true;control.tabIndex=-1;});
   root.querySelectorAll?.('#quadroView input[data-qpp-field]').forEach(control=>{control.disabled=true;control.tabIndex=-1;});
-  root.querySelectorAll?.('#ataFabView input,#ataFabView textarea,#ataBritView input,#ataBritView textarea,#promanAtaFabricaView input,#promanAtaFabricaView textarea,#promanAtaBritagemView input,#promanAtaBritagemView textarea').forEach(control=>{control.readOnly=true;control.tabIndex=-1;});
-  root.querySelectorAll?.('#ataFabView select,#ataBritView select,#promanAtaFabricaView select,#promanAtaBritagemView select').forEach(control=>{
+  root.querySelectorAll?.('#ataFabView input,#ataFabView textarea,#ataBritView input,#ataBritView textarea,#ata3View input,#ata3View textarea,#promanAtaFabricaView input,#promanAtaFabricaView textarea,#promanAtaBritagemView input,#promanAtaBritagemView textarea').forEach(control=>{control.readOnly=true;control.tabIndex=-1;});
+  root.querySelectorAll?.('#ataFabView select,#ataBritView select,#ata3View select,#promanAtaFabricaView select,#promanAtaBritagemView select').forEach(control=>{
     control.disabled=false;
     control.tabIndex=-1;
     control.setAttribute('aria-readonly','true');
@@ -482,10 +482,11 @@ function applySharedProjectData(payload,metadata={}){
   if(window.PSMProMan?.restoreSharedData)window.PSMProMan.restoreSharedData(payload.proman,false);
   else window.PSMProMan?.restoreProjectData?.(payload.proman,false);
   ensureQppBoard();
-  ensureMeetings();
+  const meetingsUpdated=ensureMeetings();
   try{localStorage.setItem(STORAGE_KEY,JSON.stringify(getProjectData({includeProman:false})));}catch(error){console.warn('Não foi possível atualizar a cópia local.',error);}
   render();
   if(state.activeView.startsWith('proman'))window.PSMProMan?.render?.();
+  if(meetingsUpdated)setTimeout(()=>save(),0);
   if(!metadata.initial&&appMode)toast(metadata.updatedBy?`Dados atualizados por ${metadata.updatedBy}`:'Dados atualizados por outro usuário');
 }
 function save(){
@@ -692,6 +693,7 @@ function render(){
   else if(view==='quadro')renderQppBoard();
   else if(view==='ataFab')renderMeeting('fab');
   else if(view==='ataBrit')renderMeeting('brit');
+  else if(view==='ata3')renderMeeting('ata3');
   else if(view==='promanAtaFabrica')renderMeeting('promanFab');
   else if(view==='promanAtaBritagem')renderMeeting('promanBrit');
   applyAccessModeUI();
@@ -1544,13 +1546,14 @@ brit:{title:'Ata de Reunião de Programação Britagem',regional:'Votorantim Cim
 mandatory:[['Programador','OK'],['Planejador Britagens','OK'],['Liderança PCM - Victor','OK'],['Liderança Mecânica Preventiva - Gustavo','OK'],['Produção Viter - Eduardo Luiz','OK'],['Mecânica Britagem - Gustavo','OK'],['Liderança Elétrica - Adailton','OK'],['Liderança Produção - Eduardo Luiz','OK'],['Liderança Confiabilidade - Matheus','OK']],
 recommended:[['Gerente Manutenção','NOK'],['Gerente Produção','NOK'],['Engenheiro de Confiabilidade','OK'],['Inspetor Seletiva','NOK'],['Inspetor Utilidades','NOK'],['Rotineira Elétrica','NOK'],['Inspetor Preditiva','NOK'],['Inspetor Lubrificação','NOK'],['Rotineira Mecânica','NOK'],['Segurança','NOK']]}
 };
+MEETING_MODELS.ata3={...MEETING_MODELS.fab};
 MEETING_MODELS.promanFab={...MEETING_MODELS.fab,promanSchema:2,title:'Ata de Reunião PROMAN Fábrica',
 mandatory:[['Alexsandro Costa - Supervisor de Produção','OK'],['Antonio Francisco - Supervisor de Produção','OK'],['Adailton Moreira - Técnico Especialista','OK'],['Weles de Almeida - Supervisor de Produção','OK'],['Elton Moreira - Supervisor Eletricista','FÉRIAS'],['Felipe Jonathan - Engenheiro de Confiabilidade','OK'],['Matheus Mendes - Supervisor Confiabilidade','OK'],['Gustavo Fernandes - Supervisor de Manutenção','FÉRIAS'],['Lucas Vinicius - Engenheiro de Processos','FÉRIAS'],['Victor Emmanuel - Supervisor de PCM','FÉRIAS'],['Victoria Vital - Engenheira de Processos','OK']],
 recommended:[['Josue Stellari','NOK'],['Fabio Sousa','NOK']]};
 MEETING_MODELS.promanBrit={...MEETING_MODELS.brit,promanSchema:2,title:'Ata de Reunião PROMAN Britagem',
 mandatory:[['Samuel Felicio - Coordenador de Produção','OK'],['Eduardo Gimenes - Supervisor de Produção','FÉRIAS'],['Matuzzael Silva - Técnico Manutenção','NOK'],['Gustavo Fernandes - Supervisor de Manutenção','FÉRIAS'],['Elton Moreira - Supervisor Eletricista','FÉRIAS'],['Matheus Mendes - Supervisor Confiabilidade','NOK'],['Victor Emmanuel - Supervisor de PCM','FÉRIAS'],['Erasmo Roterdan - Técnico Mantenedor','ATRASADO'],['Alex Costa - Técnico em Mineração','OK'],['Algusto Cesar - Técnico de Manutenção','OK']],
 recommended:[['Patrick Silva','NOK'],['Josue Stellari','NOK']]};
-const MEETING_TARGETS={fab:'#ataFabContent',brit:'#ataBritContent',promanFab:'#promanAtaFabricaContent',promanBrit:'#promanAtaBritagemContent'};
+const MEETING_TARGETS={fab:'#ataFabContent',brit:'#ataBritContent',ata3:'#ata3Content',promanFab:'#promanAtaFabricaContent',promanBrit:'#promanAtaBritagemContent'};
 function blankMeetingRows(count,fields){return Array.from({length:count},()=>Object.fromEntries(fields.map(f=>[f,''])));}
 function buildMeetingModel(key){const source=MEETING_MODELS[key],proman=key.startsWith('proman');return {...JSON.parse(JSON.stringify(source)),mandatory:source.mandatory.map(([name,status])=>({name,status})),recommended:source.recommended.map(([name,status])=>({name,status})),development:MEETING_DEVELOPMENT,pendingActions:blankMeetingRows(6,['what','who','when','conclusion','status','comments']),newActions:blankMeetingRows(6,['what','who','when','comments']),risks:blankMeetingRows(5,['description','tag','order','contingency']),...(proman?{promanSchema:2,safetyActions:blankMeetingRows(3,['tag','what','who','when','status','comments']),resolvedActions:blankMeetingRows(3,['tag','what','who','when','status','comments']),promanPendingActions:blankMeetingRows(3,['tag','what','who','when','status','comments'])}:{})};}
 function ensureMeetings(){
@@ -1558,7 +1561,7 @@ function ensureMeetings(){
   let changed=false;
   Object.keys(MEETING_TARGETS).forEach(key=>{
     const defaults=buildMeetingModel(key);
-    if(!state.meetings[key]){state.meetings[key]=defaults;changed=true;return;}
+    if(!state.meetings[key]){state.meetings[key]=key==='ata3'&&state.meetings.fab?JSON.parse(JSON.stringify(state.meetings.fab)):defaults;changed=true;return;}
     if(key.startsWith('proman')&&state.meetings[key].promanSchema!==2){
       const current=state.meetings[key];
       state.meetings[key]={...defaults,...current,promanSchema:2,mandatory:defaults.mandatory,recommended:defaults.recommended,safetyActions:Array.isArray(current.safetyActions)?current.safetyActions:defaults.safetyActions,resolvedActions:Array.isArray(current.resolvedActions)?current.resolvedActions:defaults.resolvedActions,promanPendingActions:Array.isArray(current.promanPendingActions)?current.promanPendingActions:defaults.promanPendingActions};
@@ -1566,6 +1569,7 @@ function ensureMeetings(){
     }
   });
   if(changed)save();
+  return changed;
 }
 function meetingParticipation(participants){const valid=participants.filter(p=>!['N/A','FÉRIAS'].includes(p.status));const ok=valid.filter(p=>p.status==='OK').length;return valid.length?Math.round(ok/valid.length*100):0;}
 function meetingStatusOptions(value){return MEETING_STATUS_OPTIONS.map(v=>`<option value="${v}" ${v===value?'selected':''}>${v}</option>`).join('');}

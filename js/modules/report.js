@@ -137,7 +137,7 @@
   }
 
   function buildMeetingSections(stage){
-    [['#ataFabContent .meeting-sheet','ATA 1'],['#ataBritContent .meeting-sheet','ATA 2']].forEach(([selector,title])=>{
+    [['#ataFabContent .meeting-sheet','ATA 1'],['#ataBritContent .meeting-sheet','ATA 2'],['#ata3Content .meeting-sheet','ATA 3']].forEach(([selector,title])=>{
       const source=document.querySelector(selector);
       if(!source)return;
       const section=reportSection(title);

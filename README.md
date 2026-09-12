@@ -1,4 +1,12 @@
-# PSM Analytics Pro 2.18.17
+# PSM Analytics Pro 2.18.18
+
+## Novidade 2.18.18 — ATA 3
+
+- Adicionada a opção `ATA 3` no menu da Reunião PSM, logo abaixo da ATA 2.
+- Na primeira abertura, a ATA 3 é criada como uma cópia independente da ATA 1 atual.
+- Depois de criada, a ATA 3 pode ser editada sem alterar a ATA 1.
+- A nova ata é salva no arquivo PSM, sincronizada pelo Supabase e exibida também no modo `Visualizar`.
+- A impressão individual e o relatório completo enviado por e-mail agora incluem a ATA 3.
 
 ## Correção 2.18.17 — conclusão PROMAN e Backlog mais leve
 

@@ -242,9 +242,10 @@ body[data-app-mode="viewer"] .meeting-row-action-column{display:none!important}
 body[data-print-qpp="true"] .sync-bar,body[data-print-meeting] .sync-bar{display:none!important}
 body[data-print-meeting="fab"] .sidebar,body[data-print-meeting="fab"] .topbar,body[data-print-meeting="fab"] .toolbar,body[data-print-meeting="fab"] .view:not(#ataFabView),
 body[data-print-meeting="brit"] .sidebar,body[data-print-meeting="brit"] .topbar,body[data-print-meeting="brit"] .toolbar,body[data-print-meeting="brit"] .view:not(#ataBritView),
+body[data-print-meeting="ata3"] .sidebar,body[data-print-meeting="ata3"] .topbar,body[data-print-meeting="ata3"] .toolbar,body[data-print-meeting="ata3"] .view:not(#ata3View),
 body[data-print-meeting="promanFab"] .sidebar,body[data-print-meeting="promanFab"] .topbar,body[data-print-meeting="promanFab"] .toolbar,body[data-print-meeting="promanFab"] .view:not(#promanAtaFabricaView),
 body[data-print-meeting="promanBrit"] .sidebar,body[data-print-meeting="promanBrit"] .topbar,body[data-print-meeting="promanBrit"] .toolbar,body[data-print-meeting="promanBrit"] .view:not(#promanAtaBritagemView){display:none!important}
-body[data-print-meeting="fab"] #ataFabView,body[data-print-meeting="brit"] #ataBritView,body[data-print-meeting="promanFab"] #promanAtaFabricaView,body[data-print-meeting="promanBrit"] #promanAtaBritagemView{display:block!important}
+body[data-print-meeting="fab"] #ataFabView,body[data-print-meeting="brit"] #ataBritView,body[data-print-meeting="ata3"] #ata3View,body[data-print-meeting="promanFab"] #promanAtaFabricaView,body[data-print-meeting="promanBrit"] #promanAtaBritagemView{display:block!important}
 body[data-print-meeting] .app-shell{display:block!important}
 body[data-print-meeting] .main-content{padding:0!important}
 body[data-print-meeting] .meeting-page{padding:0;background:#fff}

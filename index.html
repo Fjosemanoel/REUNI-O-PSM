@@ -8,7 +8,7 @@
   <meta http-equiv="Expires" content="0" />
   <title>PSM Analytics Pro</title>
   <link rel="preconnect" href="https://cdn.jsdelivr.net" />
-  <link rel="stylesheet" href="css/style.css?v=2.18.17" />
+  <link rel="stylesheet" href="css/style.css?v=2.18.18" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
@@ -130,6 +130,7 @@
         <button class="nav-item" data-view="quadro">▦ QUADRO QPP</button>
         <button class="nav-item" data-view="ataFab">▤ ATA 1</button>
         <button class="nav-item" data-view="ataBrit">▤ ATA 2</button>
+        <button class="nav-item" data-view="ata3">▤ ATA 3</button>
         <button class="nav-item report-email-button" id="btnEmailReport" type="button" title="Gerar o relatório completo em PDF e enviar por e-mail" data-presentation-only>✉ Enviar por e-mail</button>
         <button class="nav-item" data-view="historico" data-presentation-only>↺ Histórico</button>
       </nav>
@@ -379,6 +380,9 @@
       <section id="ataBritView" class="view">
         <article class="meeting-page" data-meeting-key="brit"><div id="ataBritContent"></div></article>
       </section>
+      <section id="ata3View" class="view">
+        <article class="meeting-page" data-meeting-key="ata3"><div id="ata3Content"></div></article>
+      </section>
 
       <section id="promanView" class="view">
         <article class="panel proman-shell">
@@ -618,12 +622,12 @@
 
   <div id="toast" role="status"></div>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="js/config.js?v=2.18.17"></script>
-  <script src="js/core/server-sync.js?v=2.18.17"></script>
-  <script src="js/core/storage.js?v=2.18.17"></script>
-  <script src="js/modules/project.js?v=2.18.17"></script>
-  <script src="js/modules/report.js?v=2.18.17"></script>
-  <script src="js/modules/proman.js?v=2.18.17"></script>
-  <script src="js/app.js?v=2.18.17"></script>
+  <script src="js/config.js?v=2.18.18"></script>
+  <script src="js/core/server-sync.js?v=2.18.18"></script>
+  <script src="js/core/storage.js?v=2.18.18"></script>
+  <script src="js/modules/project.js?v=2.18.18"></script>
+  <script src="js/modules/report.js?v=2.18.18"></script>
+  <script src="js/modules/proman.js?v=2.18.18"></script>
+  <script src="js/app.js?v=2.18.18"></script>
 </body>
 </html>
