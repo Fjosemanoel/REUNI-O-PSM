@@ -346,7 +346,7 @@ function normalizeDailyObservations(value){
   if(!value||typeof value!=='object'||Array.isArray(value))return{};
   return Object.fromEntries(Object.entries(value).map(([key,text])=>[String(key),String(text??'')]));
 }
-function lockDailyArchiveToFirstWeek(archive){
+function lockDailyArchiveCyclesToFirstWeek(archive){
   const lockedWeeks=new Map();
   const orderedWeeks=Object.entries(archive).sort(([,a],[,b])=>{
     const firstA=Object.keys(a||{}).sort()[0]||'9999-12-31';
@@ -378,7 +378,7 @@ function normalizeDailyOrderArchive(value){
       const seen=new Set();
       const cleanOrders=orders.map(order=>{
         const normalizedOrder=normalizeOrderRecord({...order,dailyArchived:true,dailyArchiveWeek:week,dailyArchiveDate:date});
-        normalizedOrder.dailyArchiveKey=normalize(order?.dailyArchiveKey)||upper(normalizedOrder.ordem)||normalize(normalizedOrder.id);
+        normalizedOrder.dailyArchiveKey=dailyArchiveOrderKey(normalizedOrder);
         return normalizedOrder;
       }).filter(order=>{
         if(!order.dailyArchiveKey||seen.has(order.dailyArchiveKey)||!isDailyPlanOrder(order))return false;
@@ -388,7 +388,7 @@ function normalizeDailyOrderArchive(value){
     });
     if(Object.keys(cleanDays).length)normalized[String(week)]=cleanDays;
   });
-  return lockDailyArchiveToFirstWeek(normalized);
+  return lockDailyArchiveCyclesToFirstWeek(normalized);
 }
 function saveDailyPreferences(){
   try{localStorage.setItem(DAILY_PREFERENCES_KEY,JSON.stringify({week:state.dailySelectedWeek,planningWeek:automaticPlanningWeek(),day:state.dailySelectedDay,promanPlants:state.dailySelectedPromanPlants,offices:state.dailySelectedOffices}));}
@@ -799,7 +799,7 @@ function applyQppFill(targetId){
   if(sourceIndex<0||targetIndex<0){clearQppFillPreview();qppFillState=null;return;}
   const start=Math.min(sourceIndex,targetIndex),end=Math.max(sourceIndex,targetIndex),rangeIds=ids.slice(start,end+1);
   const changed=[];
-  rangeIds.forEach(id=>{const order=state.orders.find(item=>item.id===id);if(order&&qppValue(order)!==qppFillState.value){order.qpp=qppFillState.value;changed.push(order);}});
+  rangeIds.forEach(id=>{const order=state.orders.find(item=>item.id===id);if(order&&qppValue(order)!==qppFillState.value){const wasEligible=isDailyPlanOrder(order);order.qpp=qppFillState.value;refreshDailyPlanningCycle(order,wasEligible);changed.push(order);}});
   const value=qppFillState.value;
   clearQppFillPreview();qppFillState=null;
   if(!changed.length){toast('As ordens selecionadas já possuem esta classificação');return;}
@@ -992,6 +992,7 @@ function parsePanelCompSheet(ws){
          observacoes:previous?.observacoes||'',
          realizado:previous?isDailyCompleted(previous):false,
          completionDate:previous?.completionDate||'',
+         dailyPlanningCycleId:previous?.dailyPlanningCycleId||'',
          tipoOrdem:previous?orderTypeValue(previous):'NÃO SISTEMÁTICA',
          source:'complementares'
       };
@@ -1184,7 +1185,9 @@ function submitActivity(e){
   };
   if(id){
     const i=state.orders.findIndex(o=>o.id===id);
+    const wasEligible=isDailyPlanOrder(state.orders[i]);
     state.orders[i]={...state.orders[i],...order};
+    refreshDailyPlanningCycle(state.orders[i],wasEligible);
     log('Atividade editada',`OS ${order.ordem} atualizada manualmente.`);
   }else{
     state.orders.unshift(order);
@@ -1213,7 +1216,19 @@ function orderMatchesMapArea(order,mapArea){
   if(token.includes('ROTINA CELULA'))return qppValue(order)==='Rotina';
   return Boolean(area)&&(area===token||area.includes(token)||token.includes(area));
 }
-function dailyArchiveOrderKey(order){return normalize(order?.dailyArchiveKey)||upper(order?.ordem)||normalize(order?.id);}
+function dailyArchiveOrderKey(order){
+  const cycleId=normalize(order?.dailyPlanningCycleId);
+  if(cycleId)return`CYCLE:${cycleId}`;
+  const archivedKey=normalize(order?.dailyArchiveKey);
+  if(/^(?:CYCLE|ID|OS):/.test(archivedKey))return archivedKey;
+  const sourceId=normalize(order?.dailySourceId)||normalize(order?.id);
+  if(sourceId)return`ID:${sourceId}`;
+  const orderNumber=upper(order?.ordem);
+  return orderNumber?`OS:${orderNumber}`:'';
+}
+function refreshDailyPlanningCycle(order,wasEligible){
+  if(order&&!wasEligible&&isDailyPlanOrder(order))order.dailyPlanningCycleId=uid();
+}
 function dailyArchiveSnapshot(order,week,date,existing=null){
   const completed=isDailyCompleted(order);
   return normalizeOrderRecord({
@@ -1226,6 +1241,7 @@ function dailyArchiveSnapshot(order,week,date,existing=null){
     source:normalize(order?.source)||normalize(existing?.source)||'programacao',
     dailyArchived:true,dailyArchiveWeek:Number(week),dailyArchiveDate:date,
     dailyArchiveKey:dailyArchiveOrderKey(order)||dailyArchiveOrderKey(existing),
+    dailyPlanningCycleId:normalize(order?.dailyPlanningCycleId)||normalize(existing?.dailyPlanningCycleId),
     dailySourceId:normalize(order?.id)||normalize(existing?.dailySourceId),
     dailyArchivedAt:normalize(existing?.dailyArchivedAt)||normalize(order?.dailyArchivedAt)||new Date().toISOString()
   });
@@ -1997,7 +2013,7 @@ function wire(){
       save();render();toast(`${label} atualizado`);return;
     }
     const qppId=e.target.dataset.qppId,observationId=e.target.dataset.observationId;
-    if(qppId){const order=state.orders.find(o=>o.id===qppId);if(!order)return;const before=qppValue(order);order.qpp=e.target.value;log('Classificação alterada',`OS ${order.ordem}: ${before} → ${order.qpp}.`);save();render();toast('Classificação atualizada');return;}
+    if(qppId){const order=state.orders.find(o=>o.id===qppId);if(!order)return;const before=qppValue(order),wasEligible=isDailyPlanOrder(order);order.qpp=e.target.value;refreshDailyPlanningCycle(order,wasEligible);log('Classificação alterada',`OS ${order.ordem}: ${before} → ${order.qpp}.`);save();render();toast('Classificação atualizada');return;}
     if(observationId){const order=state.orders.find(o=>o.id===observationId);if(!order)return;const before=normalize(order.observacoes);order.observacoes=normalize(e.target.value);log('Observação alterada',`OS ${order.ordem}: ${before||'sem observação'} → ${order.observacoes||'sem observação'}.`);save();renderFilters();toast('Observação salva');}
   };
   $('#ordersBody').addEventListener('focusout',e=>{

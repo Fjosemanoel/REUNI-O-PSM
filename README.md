@@ -1,4 +1,13 @@
-# PSM Analytics Pro 2.18.18
+# PSM Analytics Pro 2.18.19
+
+## Correção 2.18.19 — atividades reprogramadas
+
+- Uma atividade que não foi executada, voltou ao backlog e foi adicionada novamente passa a aparecer na nova semana programada.
+- Cada nova entrada no backlog é tratada como um novo ciclo de programação, mesmo quando possui o mesmo número de ordem.
+- O registro da semana anterior é preservado e não é confundido com a nova tentativa.
+- Dentro de cada ciclo, a atividade continua travada somente na semana em que entrou e não avança automaticamente para semanas futuras.
+- Retirar uma atividade da programação e classificá-la novamente como QPP ou Rotina também inicia um novo ciclo.
+- O formato antigo do histórico é atualizado automaticamente ao abrir o projeto; não é necessário limpar dados nem alterar o Supabase.
 
 ## Novidade 2.18.18 — ATA 3
 
