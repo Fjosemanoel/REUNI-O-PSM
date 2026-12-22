@@ -293,45 +293,7 @@ function getISOWeek(date){
   utc.setUTCDate(utc.getUTCDate()+4-day);
   const yearStart=new Date(Date.UTC(utc.getUTCFullYear(),0,1));
   return Math.ceil((((utc-yearStart)/86400000)+1)/7);
-}
-function updatePlanningWeek(){
-  const today=new Date();
-  today.setHours(12,0,0,0);
-  const day=today.getDay()||7;
-  const monday=new Date(today);
-  monday.setDate(today.getDate()+(1-day));
-  const friday=new Date(monday);
-  friday.setDate(monday.getDate()+4);
-  // O mapa corporativo utiliza 52 posições; uma eventual semana ISO 53 é exibida como semana 52.
-  const week=Math.min(52,getISOWeek(monday));
-  const weekEl=$('#planningWeek');
-  const periodEl=$('#planningPeriod');
-  if(weekEl)weekEl.textContent=`Semana ${String(week).padStart(2,'0')}`;
-  if(periodEl)periodEl.textContent=`${formatDateBR(monday)} a ${formatDateBR(friday)}`;
-}
-// Retorna a semana usada no nome e nos metadados do arquivo .psm.
-// Prioriza a semana selecionada no QUADRO QPP; quando nenhuma estiver selecionada,
-// utiliza a próxima semana de planejamento sem alterar o cabeçalho da semana atual.
-function getPlanningWeekData(){
-  let week=Number(state.qppCurrentWeek);
-  if(state.qppSelectedWeeks.length)week=Number(state.qppSelectedWeeks[0]);
-  else if(state.qppBoardFilter!=='all')week=Number(state.qppBoardFilter);
 
-  if(!Number.isInteger(week)||week<1||week>52){
-    const today=new Date();
-    today.setHours(12,0,0,0);
-    const day=today.getDay()||7;
-    const nextMonday=new Date(today);
-    nextMonday.setDate(today.getDate()+(8-day));
-    week=Math.min(52,getISOWeek(nextMonday));
-  }
-
-  const boardWeek=state.qppBoard.find(item=>Number(item.week)===week);
-  return {
-    week,
-    startDate:boardWeek?.days?.[0]?.date||null,
-    endDate:boardWeek?.days?.[4]?.date||null
-  };
 }
 function uid(){return crypto.randomUUID?.()||`${Date.now()}-${Math.random()}`;}
 function qppValue(row){const value=normalize(row?.qpp).toUpperCase();if(value==='SIM'||value==='QPP')return 'QPP';if(value==='ROTINA')return 'Rotina';if(value==='PRIOR')return 'PRIOR';if(value==='EXEC')return 'EXEC';if(value==='REPR')return 'REPR';return 'Não';}
