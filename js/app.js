@@ -733,7 +733,11 @@ function updateServerSyncStatus(event){
   const message=serverStatus.text||'Verificando servidor…';
   updateLocalSaveStatus(serverStatus.state==='online'?'local':serverStatus.state==='error'?'error':'saving',message);
   const text=$('#mobileSyncText'),bar=$('#syncBar'),gate=$('#modeGateSyncStatus');
-  if(text)text.textContent=message;
+  if(text){
+    const revision=serverStatus.revision;
+    text.textContent=serverStatus.state==='online'&&revision!=null?`Dados sincronizados · revisão ${revision}`:message;
+    text.title=message;
+  }
   if(bar)bar.dataset.state=serverStatus.state||'connecting';
   if(gate)gate.textContent=message;
 }
@@ -2643,6 +2647,7 @@ async function initializeApp(){
   window.PSMActivityPaste.wire();
   $('#btnDownloadLocalBackup')?.addEventListener('click',async()=>{
     if(!hasPresentationAccess())return;
+    $('#syncOptions').open=false;
     try{
       const data=await window.PSMStorage.readLargeProject(SERVER_BACKUP_KEY);
       if(data)await window.PSMProject.save(JSON.parse(data),'PSM_Anterior_Sincronizacao.psm');
@@ -2650,9 +2655,14 @@ async function initializeApp(){
   });
   $('#btnSyncNow')?.addEventListener('click',async()=>{
     const button=$('#btnSyncNow');button.disabled=true;
+    $('#syncOptions').open=false;
     try{await window.PSMServerSync.refresh();toast('Dados sincronizados');}
     catch(error){toast(error.message||'Falha na sincronização');}
     finally{button.disabled=false;}
+  });
+  document.addEventListener('click',event=>{
+    const options=$('#syncOptions');
+    if(options?.open&&!options.contains(event.target))options.open=false;
   });
   async function connect(){
     $('#btnRetryConnection').hidden=true;

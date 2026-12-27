@@ -1,4 +1,8 @@
-# PSM Analytics Pro 2.19.10 — SAP com Supabase
+# PSM Analytics Pro 2.19.11 — SAP com Supabase
+
+## Ajuste visual 2.19.11
+
+- Indicador de sincronização compacto, com faixa de status e revisão. Os comandos Atualizar agora e Baixar cópia anterior ficam no menu de três pontos.
 
 ## Sincronização da versão 2.19.10
 

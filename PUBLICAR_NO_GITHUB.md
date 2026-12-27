@@ -17,7 +17,7 @@ Salve um backup PSM da base atual. Se a tabela psm_shared_state já existe, util
 ## Como os dados funcionam
 
 - O sistema carrega a base compartilhada antes de liberar o acesso e salva as alterações no Supabase.
-- Uma cópia da base local anterior fica disponível em Apresentação pelo botão Baixar cópia anterior. Se desejar usar essa base, restaure o arquivo PSM com autorização e confirmação.
+- Uma cópia da base local anterior fica disponível em Apresentação pelo comando Baixar cópia anterior no menu de três pontos da sincronização. Se desejar usar essa base, restaure o arquivo PSM com autorização e confirmação.
 - Use **Salvar PSM** para criar uma cópia de segurança completa.
 - Use **Abrir PSM** com uma conta de e-mail cadastrada pelo administrador para restaurar a base compartilhada.
 - Faça uma alteração de teste, aguarde a confirmação de salvamento e confira em outro aparelho.
