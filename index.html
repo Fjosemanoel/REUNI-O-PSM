@@ -7,7 +7,7 @@
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
   <title>PSM Analytics Pro</title>
-  <link rel="stylesheet" href="css/style.css?v=2.19.11" />
+  <link rel="stylesheet" href="css/style.css?v=2.19.12" />
   <script src="assets/vendor/chart.umd.min.js"></script>
   <script src="assets/vendor/xlsx.full.min.js"></script>
   <script src="assets/vendor/html2canvas.min.js"></script>
@@ -139,6 +139,16 @@
     </aside>
 
     <main class="main-content">
+      <div id="syncBar" class="sync-bar" data-state="connecting">
+        <span id="mobileSyncText" role="status" aria-live="polite">Conectando ao servidor…</span>
+        <details id="syncOptions" class="sync-options">
+          <summary aria-label="Opções de sincronização" title="Opções de sincronização">⋯</summary>
+          <div class="sync-actions">
+            <button id="btnSyncNow" type="button">Atualizar agora</button>
+            <button id="btnDownloadLocalBackup" type="button" class="ghost" hidden>Baixar cópia anterior</button>
+          </div>
+        </details>
+      </div>
       <header class="topbar">
         <div><h1 id="mainPageTitle">Dashboard PSM</h1><p id="subtitle"><span id="planningWeek">Próxima semana</span> · <span id="planningPeriod">calculando período...</span> · visão consolidada de ordens</p></div>
         <div class="top-actions">
@@ -151,16 +161,6 @@
         </div>
       </header>
 
-      <div id="syncBar" class="sync-bar" data-state="connecting">
-        <span id="mobileSyncText" role="status" aria-live="polite">Conectando ao servidor…</span>
-        <details id="syncOptions" class="sync-options">
-          <summary aria-label="Opções de sincronização" title="Opções de sincronização">⋯</summary>
-          <div class="sync-actions">
-            <button id="btnSyncNow" type="button">Atualizar agora</button>
-            <button id="btnDownloadLocalBackup" type="button" class="ghost" hidden>Baixar cópia anterior</button>
-          </div>
-        </details>
-      </div>
       <section id="generalFilters" class="toolbar panel">
         <div class="global-search-wrap">
           <input id="globalSearch" type="search" placeholder="Pesquisar" autocomplete="off" aria-describedby="globalSearchCount" />
@@ -628,15 +628,15 @@
   </dialog>
 
   <div id="toast" role="status"></div>
-  <script src="js/config.js?v=2.19.11"></script>
-  <script src="js/core/storage.js?v=2.19.11"></script>
-  <script src="js/core/server-sync.js?v=2.19.11"></script>
-  <script src="js/core/undo.js?v=2.19.11"></script>
-  <script src="js/modules/project.js?v=2.19.11"></script>
-  <script src="js/modules/report.js?v=2.19.11"></script>
-  <script src="js/modules/proman.js?v=2.19.11"></script>
-  <script src="js/modules/sap-import.js?v=2.19.11"></script>
-  <script src="js/modules/activity-paste.js?v=2.19.11"></script>
-  <script src="js/app.js?v=2.19.11"></script>
+  <script src="js/config.js?v=2.19.12"></script>
+  <script src="js/core/storage.js?v=2.19.12"></script>
+  <script src="js/core/server-sync.js?v=2.19.12"></script>
+  <script src="js/core/undo.js?v=2.19.12"></script>
+  <script src="js/modules/project.js?v=2.19.12"></script>
+  <script src="js/modules/report.js?v=2.19.12"></script>
+  <script src="js/modules/proman.js?v=2.19.12"></script>
+  <script src="js/modules/sap-import.js?v=2.19.12"></script>
+  <script src="js/modules/activity-paste.js?v=2.19.12"></script>
+  <script src="js/app.js?v=2.19.12"></script>
 </body>
 </html>

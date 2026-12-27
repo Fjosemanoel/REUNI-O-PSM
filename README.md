@@ -1,4 +1,8 @@
-# PSM Analytics Pro 2.19.11 — SAP com Supabase
+# PSM Analytics Pro 2.19.12 — SAP com Supabase
+
+## Ajuste visual 2.19.12
+
+- Indicador de sincronização posicionado acima do cabeçalho, com texto pequeno, ponto de status e menu discreto de três pontos.
 
 ## Ajuste visual 2.19.11
 
