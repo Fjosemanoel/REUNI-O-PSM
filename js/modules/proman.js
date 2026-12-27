@@ -214,6 +214,7 @@
   }
 
   function save() {
+    global.captureUndoState?.();
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(getProjectData()));
       if (accessMode) {

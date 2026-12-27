@@ -1,146 +1,104 @@
-# PSM Analytics Pro 2.18.19
+# PSM Analytics Pro 2.19.10 — SAP com Supabase
 
-## Correção 2.18.19 — atividades reprogramadas
+## Sincronização da versão 2.19.10
 
-- Uma atividade que não foi executada, voltou ao backlog e foi adicionada novamente passa a aparecer na nova semana programada.
-- Cada nova entrada no backlog é tratada como um novo ciclo de programação, mesmo quando possui o mesmo número de ordem.
-- O registro da semana anterior é preservado e não é confundido com a nova tentativa.
-- Dentro de cada ciclo, a atividade continua travada somente na semana em que entrou e não avança automaticamente para semanas futuras.
-- Retirar uma atividade da programação e classificá-la novamente como QPP ou Rotina também inicia um novo ciclo.
-- O formato antigo do histórico é atualizado automaticamente ao abrir o projeto; não é necessário limpar dados nem alterar o Supabase.
+- Reintegrada a configuração Supabase da edição anterior, com salvamento automático e atualização em tempo real.
+- Inclui ordens, materiais, planilhas SAP, HH, programação por semana e ano, Quadro QPP, atas, histórico e PROMAN.
+- A revisão do servidor é verificada periodicamente. Alterações de registros e campos diferentes são mescladas quando usuários salvam ao mesmo tempo.
+- Na primeira conexão, a base existente no servidor tem prioridade. A base anterior deste navegador é preservada em IndexedDB e pode ser baixada em Apresentação pelo botão Baixar cópia anterior.
+- Abrir PSM continua exigindo autorização e confirmação, pois a restauração passa a substituir a base compartilhada.
+- Os controles de acesso da interface permanecem locais; a configuração reutiliza as políticas públicas do workspace existente.
 
-## Novidade 2.18.18 — ATA 3
+## Ajustes da versão 2.19.9
 
-- Adicionada a opção `ATA 3` no menu da Reunião PSM, logo abaixo da ATA 2.
-- Na primeira abertura, a ATA 3 é criada como uma cópia independente da ATA 1 atual.
-- Depois de criada, a ATA 3 pode ser editada sem alterar a ATA 1.
-- A nova ata é salva no arquivo PSM, sincronizada pelo Supabase e exibida também no modo `Visualizar`.
-- A impressão individual e o relatório completo enviado por e-mail agora incluem a ATA 3.
+- Colar informações reconhece as linhas de ordens SAP IW39 e IW38 com ou sem cabeçalhos. Prioridade, grupo planejador, localização e local de instalação são associados aos campos correspondentes. Quando a OS já existe na base importada, os campos complementares também são consultados.
+- No PROMAN, as linhas SAP preenchem a OS, a descrição e o TAG. Para colunas fora da sequência padrão, copie também o cabeçalho.
 
-## Correção 2.18.17 — conclusão PROMAN e Backlog mais leve
+## Ajustes da versão 2.19.8
 
-- Alterar o status para `CONCLUÍDA` grava a data de conclusão, marca a atividade como realizada e a retira imediatamente de filtros como `ATRASADA`.
-- Informar diretamente a data de conclusão também força o status `CONCLUÍDA`, mesmo quando o prazo já venceu.
-- O filtro selecionado não é mais apagado automaticamente quando a última atividade correspondente muda de status.
-- Registros com o mesmo identificador na Fábrica e na Britagem são atualizados na unidade correta.
-- O Backlog PROMAN passou a carregar 80 atividades por página, reduzindo travamentos durante as alterações.
+- O título dos materiais mostra a descrição da ordem. A coluna Depósito usa a MB52 e aparece preenchida quando a situação é EM ESTOQUE. Se houver vários depósitos com saldo livre positivo, seus códigos são exibidos juntos. Reimporte a MB52 para incluir depósitos em projetos de versões anteriores.
+- Ctrl+Z desfaz alterações salvas durante a sessão, inclusive nas ordens, materiais e PROMAN. O histórico de desfazer mantém até 30 etapas dentro do limite de memória. Edições de texto ainda em andamento utilizam o Ctrl+Z normal do navegador.
+- O botão Colar informações nos formulários PSM e PROMAN aceita uma linha de planilha, com ou sem cabeçalho, ou texto com campos identificados por rótulos. O preenchimento pode ser revisado antes de salvar.
 
-## Correção 2.18.16 — Semana travada, PROMAN concluída e uso simultâneo
+## Acesso da versão 2.19.7
 
-- Cada ordem QPP ou Rotina fica vinculada somente à primeira semana em que foi colocada na Programação diária.
-- Cópias antigas da mesma ordem em semanas futuras são removidas automaticamente ao carregar os dados.
-- Na PROMAN, uma data de conclusão ou marcação como concluída sempre prevalece sobre o prazo vencido.
+- Apresentação e ambas as reuniões utilizam o acesso corporativo por e-mail @vcimentos.com, válido por 24 horas.
+- Abrir PSM e substituir os dados continuam exigindo um e-mail autorizado pelo administrador. A autorização de abertura vale por 24 horas neste navegador, vinculada à sessão corporativa.
+- O acesso à área administrativa permanece protegido por senha.
+
+## Ajuste da versão 2.19.6
+
+- Os acessos por e-mail são lembrados por 24 horas no mesmo navegador, inclusive após trocar de modo ou reunião e reabrir a página. A versão 2.19.7 aplica a autorização cadastrada exclusivamente à abertura de arquivos PSM.
+
+## Ajuste da versão 2.19.5
+
+- A disponibilidade compara a quantidade necessária da ordem com o estoque livre total do material no MB52. O estoque suficiente tem prioridade sobre o status de compra da ZVCPM0037.
+- Se o estoque for insuficiente, a situação indica EM COMPRA quando a reserva registra compra em andamento; caso contrário, SEM ESTOQUE. A situação é recalculada ao editar a quantidade, alterar o código, carregar um projeto ou atualizar as planilhas.
+- Passe o mouse sobre a situação para consultar o saldo livre e a quantidade necessária.
+
+## Ajustes da versão 2.19.4
+
+- Ao informar ou alterar o código de um material, pressione Enter ou saia do campo para preencher automaticamente a descrição, a situação, a quantidade, o valor unitário e o valor total.
+- A descrição é consultada nas reservas ZVCPM0037, no estoque MB52 e nas reservas MB25. O custo unitário vem do MB52. A quantidade é buscada para a própria ordem e, quando não há reserva vinculada, começa em 1 para edição.
+- A situação automática usa a mesma cor e aparência dos demais campos. Para descrições de materiais exclusivos do MB52 ou MB25, reimporte essas planilhas caso tenham sido carregadas em versões anteriores.
+
+## Ajuste da versão 2.19.3
+
+- Situação dos materiais automática e somente para consulta. A indicação de compra vem do status da necessidade na ZVCPM0037. Para os demais materiais, a disponibilidade vem do saldo de utilização livre do MB52. Com saldo positivo, EM ESTOQUE; sem saldo positivo, SEM ESTOQUE. Enquanto o estoque não for importado, a situação de estoque fica indefinida.
+- A situação é recalculada ao carregar um PSM antigo, reimportar reservas/estoque ou alterar o código do material.
+
+## Ajustes da versão 2.19.2
+
+- Data da nota exibida apenas para consulta, com um hífen quando não existe data.
+- Custos das ordens, valores unitários e valores totais editáveis em reais com duas casas decimais. O custo é calculado pelos materiais por padrão. Um ajuste manual do custo é guardado e pode voltar ao cálculo automático pelo botão Recalcular custo.
+- Apenas uma ordem exibe o detalhamento de materiais por vez.
+- Situação dos materiais apresentada como EM COMPRA, EM ESTOQUE ou SEM ESTOQUE. A compra em andamento tem prioridade. A disponibilidade usa o estoque livre da planilha MB52.
+
+## Acessos da versão 2.19.1
+
+- Apresentação: digite um e-mail terminado em @vcimentos.com, sem senha.
+- Reunião PSM e Reunião PROMAN: acesso corporativo na versão atual.
+- Abrir PSM: a substituição de dados exige um e-mail cadastrado pelo administrador, inclusive ao abrir pela Reunião PROMAN.
+- Área do administrador: usuário inicial `admin` e senha inicial `090623`. A senha padrão anterior é atualizada na migração. Senhas personalizadas são preservadas.
+- O cadastro de e-mails autorizados não precisa de senha. As contas administrativas continuam protegidas por senha.
+- Importações: compatibilidade conferida com os oito arquivos SAP fornecidos, incluindo os cabeçalhos Grupo planej., Tipo ativid.PM e Texto breve de material.
+
+O controle de acesso por e-mail é uma validação local da interface; não verifica a posse da caixa postal.
+
+## Novidades da versão 2.19.0
+
+- **Importações SAP:** use os seis campos de Complementares (IW29, IW39 de ordens e operações, ZVCPM0037, MB25 e MB52) ou os dois campos de Sistemáticas (IW38 de ordens e operações). Cada grupo aceita também vários arquivos de uma vez. A identificação usa os cabeçalhos da planilha, independentemente do nome do arquivo, da aba ou da posição das colunas.
+- Os arquivos de um grupo podem ser carregados em etapas. Escolha o grupo antes da importação em lote, pois IW38 e IW39 podem ter os mesmos cabeçalhos.
+- A data da nota vem do campo Criado em. Ordens, notas, operações e reservas são relacionadas pelos identificadores SAP. Para ordens com várias operações, a duração é somada e a mão de obra é ponderada pela duração para manter a soma correta dos HH.
+- Os materiais de cada ordem possuem descrição, situação, quantidade, valor unitário e total editáveis. O custo da ordem é calculado pelos materiais. O estoque fornece o valor unitário; MB25 complementa a quantidade quando ela está ausente nas reservas de planejamento.
+- As sistemáticas permanecem no catálogo e entram no backlog por inclusão em massa.
+- O Quadro QPP e a Programação diária permitem consultar anos anteriores, com 52 ou 53 semanas ISO por ano. Datas editáveis, registros históricos e observações ficam vinculados à semana e ao ano. Novos anos começam com os horários padrão e campos de programação livres para preenchimento.
+- Limpar filtros gerais preserva a oficina selecionada no consumo do HH disponível.
+- A substituição dos dados por um arquivo PSM exige um e-mail cadastrado pelo administrador.
+- As bibliotecas de Excel, gráficos e relatórios estão incluídas. A edição sincronizada requer conexão com o servidor ao iniciar. Bases maiores usam IndexedDB quando ultrapassam o limite do localStorage.
+
+As regras de acesso funcionam localmente no navegador. Na primeira utilização, entre pela Área do administrador e cadastre os e-mails autorizados.
+
+## Salvamento compartilhado
+
+- A base compartilhada é salva automaticamente no Supabase. Uma cópia local também é mantida, com IndexedDB para bases grandes.
+- O rodapé e a barra superior indicam o estado da conexão. O botão Atualizar agora consulta o servidor.
+- **Salvar PSM** gera uma cópia de segurança completa; **Abrir PSM** restaura a base compartilhada mediante autorização e confirmação.
+
+Consulte [PUBLICAR_NO_GITHUB.md](PUBLICAR_NO_GITHUB.md) para atualizar a interface estática no GitHub Pages.
+
+## Recursos preservados da versão 2.18.19
+
+- Atividades retiradas e reprogramadas iniciam um novo ciclo e aparecem corretamente na nova semana.
+- O registro da semana anterior é preservado, enquanto cada ciclo permanece travado na semana em que entrou.
+- O formato antigo do histórico de programação é atualizado automaticamente ao abrir o projeto.
+- A ATA 3 permanece independente da ATA 1, é incluída no arquivo PSM, na visualização, na impressão e no relatório completo.
+- Concluir uma atividade PROMAN grava a data, marca o realizado e a retira imediatamente dos filtros de atraso.
+- O filtro PROMAN selecionado permanece ativo e o backlog continua paginado em 80 atividades.
+- Registros iguais da Fábrica e da Britagem são atualizados na unidade correta.
 - Reimportar uma planilha PROMAN preserva status, conclusão, tipo e observações alterados no sistema.
-- A sincronização agora usa controle de revisão e mesclagem por registro e por campo.
-- Alterações simultâneas feitas por usuários diferentes são combinadas antes do envio, evitando que uma base antiga apague o trabalho de outra pessoa.
-- Em uma disputa entre prazo vencido e conclusão, a conclusão é preservada.
-
-## Correção 2.18.15 — Equipamento na Programação diária
-
-- Os cartões QPP e Rotina da Programação diária agora mostram o equipamento entre a área e a oficina.
-- Para códigos completos, é exibida somente a abreviação após o terceiro hífen. Exemplo: `4053-07-07P1-P1N32` aparece como `P1N32`.
-- Equipamentos que já estão abreviados e não possuem três hífens continuam sendo mostrados integralmente.
-
-## Correção 2.18.14 — Áreas selecionadas e Programação diária preservada
-
-- A seleção feita no cadastro de HH disponível não é mais apagada pelo botão geral `Limpar filtros`.
-- O quadro de consumo de HH e o gráfico `Capacidade x planejamento por área` mostram somente as áreas marcadas no cadastro de HH.
-- A seleção explícita permite inclusive ocultar todas as áreas, sem o sistema voltar automaticamente para todas.
-- Ordens QPP e Rotina exibidas na Programação diária são fixadas na respectiva semana e dia.
-- Limpar o backlog de ordens ou a base SISTEMÁTICAS preserva essas atividades somente na Programação diária.
-- O botão `Limpar fixados` remove, quando necessário, os registros preservados da semana selecionada e suas observações diárias.
-- O arquivo PSM e a sincronização com o servidor agora incluem o histórico fixado da Programação diária.
-
-## Correção 2.18.13 — Programação diária semanal e mais leve
-
-- A coluna `Realizado` mostra somente atividades concluídas nas datas da semana selecionada.
-- Cada atividade concluída aparece apenas no dia da sua conclusão e sai automaticamente quando a semana de planejamento avança.
-- Atividades antigas sem data de conclusão deixam de ocupar a Programação diária.
-- A base PROMAN é processada apenas uma vez por atualização da tela, em vez de ser relida para cada dia.
-- Alterar semana, dia, unidade ou oficina salva apenas preferências leves no navegador e não envia novamente toda a base ao Supabase.
-
-## Correção 2.18.12 — conclusão automática PROMAN
-
-- Ao informar uma data de conclusão no Backlog PROMAN, o status muda automaticamente para `CONCLUÍDA`.
-- A atividade também fica marcada como realizada e é sincronizada com os demais usuários.
-- Ao apagar a data de conclusão, o status anterior é restaurado automaticamente.
-- A mesma regra é aplicada ao salvar uma atividade pelo formulário PROMAN.
-
-## Correção 2.18.11 — impressão limpa
-
-- A barra `Servidor conectado / Atualizar agora` não aparece mais na impressão das atas.
-- A mesma barra também fica oculta ao imprimir o Quadro QPP.
-- A barra continua visível normalmente durante o uso do sistema.
-
-## Correção 2.18.10 — atas e status PROMAN
-
-- Cada linha das três tabelas de ações das atas PROMAN agora possui o botão `REMOVER`.
-- A remoção pede confirmação e é sincronizada com os demais usuários.
-- Alterar o status do Backlog PROMAN para `CONCLUÍDA` também marca a atividade como realizada e preenche a data de conclusão.
-- Ao retirar o status de concluída, a marcação de realizado e a data de conclusão são limpas de forma coerente.
-- Alterações locais pendentes são enviadas antes de uma nova leitura do Supabase, evitando que o status recém-alterado volte ao valor anterior.
-
-## Correção 2.18.9 — sistemáticas sincronizadas e desempenho
-
-- Ao limpar a base SISTEMÁTICAS, as ordens sistemáticas também são removidas do backlog.
-- Uma nova importação atualiza os dados das sistemáticas que já estavam no backlog, preservando classificação, observações e realizado.
-- Apenas a tela aberta é redesenhada, reduzindo travamentos em bases grandes.
-- O envio ao Supabase é agrupado e a consulta periódica pesada fica suspensa enquanto o tempo real está conectado.
-- A base PROMAN deixa de ser duplicada na cópia local principal.
-
-## Correção 2.18.8 — envio garantido das configurações
-
-- O envio ao Supabase não é mais interrompido quando o armazenamento local do navegador está cheio.
-- Ao entrar no modo `Apresentação`, a semana marcada, as áreas e a oficina são publicadas imediatamente.
-- O modo `Visualizar` continua apenas recebendo essas configurações.
-
-## Correção 2.18.7 — semana e áreas compartilhadas
-
-- A semana marcada no Quadro de Programação é compartilhada pelo computador em modo `Apresentação`.
-- As áreas escolhidas para o quadro de HH e a oficina usada no cálculo também são compartilhadas.
-- O celular recebe essas seleções junto com os dados, mas continua livre para permanecer em qualquer aba.
-- A tela aberta e a navegação não são sincronizadas.
-
-## Correção 2.18.6 — sincronização somente dos dados
-
-- Ordens, capacidade/HH, Quadro QPP, programação, atas e bases PROMAN continuam compartilhados pelo Supabase.
-- Abas abertas, filtros, oficina selecionada e semana visualizada permanecem individuais em cada aparelho.
-- O computador e o celular podem navegar de forma independente sem alterar a tela um do outro.
-
-## Correção 2.18.4 — atualização forçada no celular
-
-- Um indicador visível informa a situação e a revisão recebida do Supabase.
-- O botão `Atualizar agora` força uma nova leitura completa do servidor.
-- No celular, o indicador permanece visível no topo enquanto a página é rolada.
-
-## Correção 2.18.3 — limpeza completa dos filtros
-
-- O botão `Limpar filtros` também redefine o filtro próprio do quadro de consumo de HH para `Todas as oficinas`.
-- A seleção local de áreas do gráfico de capacidade também é limpa.
-- O status da conexão mantém visível o número da revisão carregada do Supabase.
-
-## Correção 2.18.2 — atualização no celular
-
-- Ao voltar para uma aba no celular, a página consulta imediatamente a revisão mais recente do Supabase.
-- A leitura da base e os arquivos da aplicação solicitam conteúdo sem cache antigo.
-- A barra de status informa a revisão carregada do servidor.
-
-## Correção 2.18.1 — carregamento em qualquer página
-
-- A base salva no Supabase agora é carregada antes da conexão do canal em tempo real.
-- Se uma rede bloquear o canal em tempo real, a página continua sincronizando automaticamente a cada 15 segundos.
-- Uma tela de carregamento evita exibir dados locais ou de demonstração antes de concluir a leitura inicial do servidor.
-
-## Alteração 2.18.0 — dados compartilhados no servidor
-
-- Adicionada persistência compartilhada no Supabase para uso com GitHub Pages.
-- Ordens, HH, observações, histórico, Quadro QPP, atas e PROMAN são enviados ao servidor.
-- Outros navegadores conectados recebem as alterações automaticamente em poucos instantes.
-- O rodapé informa quando o servidor está conectado, salvando ou indisponível.
-- A cópia local continua funcionando como contingência quando a internet falhar.
-- As preferências pessoais, sessões e contas locais do navegador não são enviadas ao servidor.
-
-Antes de publicar, siga o guia [PUBLICAR_NO_GITHUB.md](PUBLICAR_NO_GITHUB.md) e execute [SUPABASE_SETUP.sql](SUPABASE_SETUP.sql) no Supabase.
+- Os cartões QPP e Rotina mostram o equipamento entre a área e a oficina.
+- As seleções de HH, as ordens fixadas e as observações da Programação diária continuam preservadas localmente.
 
 ## Alteração 2.17.3
 
@@ -279,7 +237,7 @@ Antes de publicar, siga o guia [PUBLICAR_NO_GITHUB.md](PUBLICAR_NO_GITHUB.md) e 
 - As senhas são persistidas como hash, sem armazenamento do texto original.
 - O sistema protege a última conta administrativa contra exclusão ou rebaixamento.
 - Conta inicial para configuração: usuário `admin` e senha `admin123`.
-- As contas são locais deste navegador, pois esta versão não possui servidor de autenticação ou Supabase.
+- As contas são locais deste navegador e não dependem de autenticação externa.
 
 ## Correção 2.14.8
 
@@ -679,4 +637,5 @@ Antes de publicar, siga o guia [PUBLICAR_NO_GITHUB.md](PUBLICAR_NO_GITHUB.md) e 
 
 ## Execução
 
-O projeto pode ser aberto diretamente pelo `index.html` no navegador. Para desenvolvimento no VS Code, também pode ser usado com Live Server.
+O projeto pode ser aberto diretamente pelo `index.html` no navegador ou por uma prévia estática do editor.
+

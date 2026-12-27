@@ -1,7 +1,7 @@
 const STORAGE_KEY='psm-analytics-state-v1';
 const PROJECT_FORMAT='PSM_ANALYTICS_PROJECT';
 const PROJECT_VERSION=1;
-const fmtBRL=new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL',maximumFractionDigits:0});
+const fmtBRL=new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL',minimumFractionDigits:2,maximumFractionDigits:2});
 const fmtNum=new Intl.NumberFormat('pt-BR',{maximumFractionDigits:1});
 const $=s=>document.querySelector(s);
 function emptyFilterState(){return{search:'',qpp:[],tipoOrdem:[],area:[],oficina:[],crit:[],obs:[]};}
@@ -11,11 +11,14 @@ function cloneFilterState(filters={}){
   ['qpp','tipoOrdem','area','oficina','crit','obs'].forEach(key=>clean[key]=Array.isArray(filters[key])?[...filters[key]]:[]);
   return clean;
 }
-const state={orders:[],systematicCatalog:[],systematicCatalogMeta:{fileName:'',importedAt:'',total:0},capacity:[],capacityChartAreas:[],capacityAreaSelectionExplicit:false,capacityConsumptionOffice:'',dailySelectedWeek:0,dailySelectedDay:'',dailySelectedPromanPlants:[],dailySelectedOffices:[],dailyObservations:{},dailyOrderArchive:{},history:[],qppBoard:[],meetings:{},qppBoardFilter:'all',qppSelectedWeeks:[],qppShowHidden:false,qppCurrentWeek:1,sharedPresentationSettings:null,lastFilterChanged:'',activeView:'dashboard',activeFilterView:'dashboard',filters:emptyFilterState(),filtersByView:{dashboard:emptyFilterState(),ordens:emptyFilterState()},sort:{key:'',direction:'desc'},page:1,pageSize:25,charts:{}};
+const state={orders:[],systematicCatalog:[],systematicCatalogMeta:{fileName:'',importedAt:'',total:0},capacity:[],capacityChartAreas:[],capacityAreaSelectionExplicit:false,capacityConsumptionOffice:'',dailySelectedWeek:0,dailySelectedDay:'',dailySelectedPromanPlants:[],dailySelectedOffices:[],dailyObservations:{},dailyOrderArchive:{},history:[],qppBoard:[],meetings:{},qppBoardFilter:'all',qppSelectedWeeks:[],qppShowHidden:false,qppCurrentWeek:1,lastFilterChanged:'',activeView:'dashboard',activeFilterView:'dashboard',filters:emptyFilterState(),filtersByView:{dashboard:emptyFilterState(),ordens:emptyFilterState()},sort:{key:'',direction:'desc'},page:1,pageSize:25,charts:{}};
+state.qppYear=0;
+state.dailySelectedYear=0;
 let appMode='';
 const ACCESS_USERS_KEY='psm-access-users-v1';
 const ACCESS_FILTERS_KEY='psm-access-filters-v1';
 const PRESENTATION_SESSION_KEY='psm-presentation-session-v1';
+const PSM_RESTORE_SESSION_KEY='psm-restore-access-session-v1';
 const DAILY_PREFERENCES_KEY='psm-daily-preferences-v1';
 const PRESENTATION_SESSION_DURATION=24*60*60*1000;
 let activeAdminUserId='';
@@ -79,7 +82,11 @@ function num(v){
 function upper(v){return normalize(v).toLocaleUpperCase('pt-BR');}
 
 function isViewerMode(){return appMode==='viewer';}
-function isViewAllowedInCurrentMode(view){return !isViewerMode()||VIEWER_ALLOWED_VIEWS.has(view);}
+function isViewAllowedInCurrentMode(view){
+  if(isViewerMode())return VIEWER_ALLOWED_VIEWS.has(view);
+  if(appMode==='presentation')return Boolean(readPresentationSession());
+  return true;
+}
 function viewerOrderAllowed(order){return !isViewerMode()||state.activeFilterView!=='ordens'||['Rotina','QPP'].includes(qppValue(order));}
 function enforceViewerControls(root=document){
   if(!isViewerMode())return;
@@ -95,9 +102,17 @@ function enforceViewerControls(root=document){
   });
 }
 function applyAccessModeUI(){
+  if(appMode==='presentation'&&!readPresentationSession()){
+    showModeGate();
+    toast('Acesso encerrado. Entre novamente com seu e-mail corporativo.');
+    return;
+  }
   const viewer=isViewerMode();
   document.body.dataset.appMode=appMode;
   document.querySelectorAll('[data-presentation-only]').forEach(element=>{element.hidden=viewer;});
+  const canRestore=canRestorePsm();
+  document.querySelectorAll('[data-psm-restore-only]').forEach(element=>{element.hidden=appMode!=='presentation';});
+  if($('#projectFileInput'))$('#projectFileInput').disabled=!canRestore;
   const badge=$('#accessModeBadge');
   if(badge)badge.textContent=viewer?'Visualizar':'Apresentação';
   enforceViewerControls();
@@ -119,6 +134,11 @@ function loadAccessFiltersForMode(mode){
 }
 function activateAppMode(mode){
   if(!['viewer','presentation'].includes(mode))return;
+  if(!appInitialized)return;
+  if(mode==='presentation'&&!readPresentationSession()){
+    openPresentationAccessChoice();
+    return;
+  }
   appMode=mode;
   loadAccessFiltersForMode(mode);
   window.PSMProMan?.setAccessMode?.(mode);
@@ -126,20 +146,19 @@ function activateAppMode(mode){
   $('#modeGate').hidden=true;
   $('#appShell').hidden=false;
   applyAccessModeUI();
+  updateBackupButton();
   $('#btnWorkspacePsm')?.click();
-  document.querySelector('[data-view="dashboard"]')?.click();
   render();
   window.PSMProMan?.render?.();
   if(mode==='presentation'){
-    state.sharedPresentationSettings=captureSharedPresentationSettings();
     save();
-    window.PSMServerSync?.flush?.().catch(error=>console.error('Falha ao publicar as configurações da apresentação.',error));
   }
   requestAnimationFrame(()=>enforceViewerControls());
 }
 function showModeGate(){
   if(document.fullscreenElement)document.exitFullscreen?.();
   saveAccessFiltersForMode();
+  document.querySelectorAll('dialog[open]').forEach(dialog=>dialog.close?.());
   window.PSMProMan?.setAccessMode?.('');
   appMode='';
   delete document.body.dataset.appMode;
@@ -157,8 +176,15 @@ function readAccessUsers(){
 function writeAccessUsers(users){localStorage.setItem(ACCESS_USERS_KEY,JSON.stringify(users));}
 async function ensureAccessUsers(){
   const users=readAccessUsers();
-  if(users.length)return users;
-  const initial=[{id:uid(),username:'admin',passwordHash:await hashAccessPassword('admin123'),role:'admin',createdAt:new Date().toISOString()}];
+  if(users.length){
+    const defaultAdmin=users.find(user=>user.role==='admin'&&normalize(user.username).toLowerCase()==='admin');
+    if(defaultAdmin&&defaultAdmin.passwordHash===await hashAccessPassword('admin123')){
+      defaultAdmin.passwordHash=await hashAccessPassword('090623');
+      writeAccessUsers(users);
+    }
+    return users;
+  }
+  const initial=[{id:uid(),username:'admin',passwordHash:await hashAccessPassword('090623'),role:'admin',createdAt:new Date().toISOString()}];
   writeAccessUsers(initial);
   return initial;
 }
@@ -172,24 +198,74 @@ function setAccessMessage(selector,message=''){
   const target=$(selector);if(!target)return;
   target.textContent=message;target.hidden=!message;
 }
+function registeredEmail(value){return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalize(value));}
+function corporateEmail(value){return /^[^\s@]+@vcimentos\.com$/i.test(normalize(value));}
+function registeredPsmUser(email){
+  const identity=normalize(email).toLocaleLowerCase('pt-BR');
+  if(!registeredEmail(identity))return null;
+  return readAccessUsers().find(user=>normalize(user.username).toLocaleLowerCase('pt-BR')===identity&&['user','admin'].includes(user.role))||null;
+}
+function readPsmRestoreSession(){
+  try{
+    const session=JSON.parse(localStorage.getItem(PSM_RESTORE_SESSION_KEY));
+    const user=session&&registeredPsmUser(session.identity);
+    if(!session||session.version!==1||!Number.isFinite(session.expiresAt)||session.expiresAt<=Date.now()||!user||user.id!==session.userId){
+      localStorage.removeItem(PSM_RESTORE_SESSION_KEY);
+      return null;
+    }
+    const presentation=readPresentationSession();
+    if(!presentation||session.corporateIdentity!==presentation.identity)return null;
+    return session;
+  }catch{
+    localStorage.removeItem(PSM_RESTORE_SESSION_KEY);
+    return null;
+  }
+}
+function savePsmRestoreSession(email){
+  const presentation=readPresentationSession(),user=registeredPsmUser(email);
+  if(!presentation||!user)return false;
+  const now=Date.now();
+  localStorage.setItem(PSM_RESTORE_SESSION_KEY,JSON.stringify({
+    version:1,identity:normalize(email).toLocaleLowerCase('pt-BR'),userId:user.id,
+    corporateIdentity:presentation.identity,authenticatedAt:now,expiresAt:now+PRESENTATION_SESSION_DURATION
+  }));
+  return true;
+}
+function hasPresentationAccess(){return appMode==='presentation'&&Boolean(readPresentationSession());}
 function readPresentationSession(){
   try{
     const session=JSON.parse(localStorage.getItem(PRESENTATION_SESSION_KEY));
     if(!Number.isFinite(Number(session?.expiresAt))||Number(session.expiresAt)<=Date.now()){
       localStorage.removeItem(PRESENTATION_SESSION_KEY);return null;
     }
-    if(session.kind==='corporate'&&!/^[^\s@]+@vcimentos\.com$/i.test(normalize(session.identity))){localStorage.removeItem(PRESENTATION_SESSION_KEY);return null;}
-    if(session.kind==='common'&&!readAccessUsers().some(user=>user.id===session.userId&&user.role==='user')){localStorage.removeItem(PRESENTATION_SESSION_KEY);return null;}
-    if(!['corporate','common'].includes(session.kind)){localStorage.removeItem(PRESENTATION_SESSION_KEY);return null;}
+    if(session.version!==3||!corporateEmail(session.identity)){
+      localStorage.removeItem(PRESENTATION_SESSION_KEY);return null;
+    }
     return session;
   }catch{localStorage.removeItem(PRESENTATION_SESSION_KEY);return null;}
 }
-function savePresentationSession(identity,kind='corporate',userId=''){
-  localStorage.setItem(PRESENTATION_SESSION_KEY,JSON.stringify({identity:normalize(identity).toLocaleLowerCase('pt-BR'),kind,userId,authenticatedAt:Date.now(),expiresAt:Date.now()+PRESENTATION_SESSION_DURATION}));
+function savePresentationSession(identity){
+  localStorage.setItem(PRESENTATION_SESSION_KEY,JSON.stringify({version:3,identity:normalize(identity).toLocaleLowerCase('pt-BR'),authenticatedAt:Date.now(),expiresAt:Date.now()+PRESENTATION_SESSION_DURATION}));
+}
+function canRestorePsm(){
+  return hasPresentationAccess()&&Boolean(readPsmRestoreSession());
+}
+function openRegisteredEmailDialog(){
+  $('#psmAccessForm').reset();
+  setAccessMessage('#psmAccessError');
+  $('#psmAccessEmail').value=readPresentationSession()?.identity||'';
+  $('#psmAccessDialog').showModal();
+  setTimeout(()=>$('#psmAccessEmail')?.focus(),0);
+}
+function openPsmFilePicker(){
+  if(!hasPresentationAccess())return;
+  if(!canRestorePsm()){openRegisteredEmailDialog();return;}
+  $('#projectFileInput').disabled=false;
+  $('#projectFileInput')?.click();
 }
 function openPresentationAccessChoice(){
   if(readPresentationSession()){activateAppMode('presentation');return;}
-  $('#presentationAccessChoiceDialog')?.showModal();
+  openPresentationLogin();
 }
 function openPresentationLogin(){
   const dialog=$('#presentationLoginDialog');
@@ -200,11 +276,18 @@ function resetAdminUserForm(){
   $('#adminUserForm')?.reset();
   if($('#adminEditingUserId'))$('#adminEditingUserId').value='';
   if($('#btnCancelUserEdit'))$('#btnCancelUserEdit').hidden=true;
+  updateAdminPasswordField();
+}
+function updateAdminPasswordField(){
+  const administrator=$('#adminUserRole').value==='admin';
+  $('#adminPasswordLabel').hidden=!administrator;
+  $('#adminUserPassword').disabled=!administrator;
+  $('#adminUserPassword').required=administrator&&!$('#adminEditingUserId').value;
 }
 function renderAdminUsers(){
   const body=$('#adminUserListBody');if(!body)return;
   const users=readAccessUsers();
-  body.innerHTML=users.map(user=>`<tr><td><strong>${escapeHtml(user.username)}</strong></td><td>${user.role==='admin'?'ADMINISTRADOR':'USUÁRIO'}</td><td><button type="button" class="ghost" data-access-edit="${escapeHtml(user.id)}">EDITAR</button><button type="button" class="danger ghost" data-access-delete="${escapeHtml(user.id)}">EXCLUIR</button></td></tr>`).join('');
+  body.innerHTML=users.map(user=>`<tr><td><strong>${escapeHtml(user.username)}</strong></td><td>${user.role==='admin'?'ADMINISTRADOR':registeredEmail(user.username)?'E-MAIL AUTORIZADO':'CADASTRO ANTERIOR'}</td><td><button type="button" class="ghost" data-access-edit="${escapeHtml(user.id)}">EDITAR</button><button type="button" class="danger ghost" data-access-delete="${escapeHtml(user.id)}">EXCLUIR</button></td></tr>`).join('');
 }
 function showAdminPanel(){
   $('#adminLoginSection').hidden=true;$('#adminPanelSection').hidden=false;
@@ -217,10 +300,22 @@ function openUserAdmin(){
   setTimeout(()=>$('#adminLoginUsername')?.focus(),0);
 }
 function wireAccessModes(){
+  // A sessão deixa de autorizar a apresentação quando a conta é alterada ou expira.
+  const checkSession=()=>{
+    if(appMode==='presentation'&&!readPresentationSession()){
+      showModeGate();
+      toast('Acesso encerrado. Entre novamente com seu e-mail corporativo.');
+    }else if(appMode==='presentation'){
+      $('#projectFileInput').disabled=!canRestorePsm();
+    }
+  };
+  window.addEventListener('storage',event=>{
+    if(event.key===ACCESS_USERS_KEY||event.key===PRESENTATION_SESSION_KEY||event.key===PSM_RESTORE_SESSION_KEY||event.key===null)checkSession();
+  });
+  window.setInterval(checkSession,30000);
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)checkSession();});
   $('#btnModeViewer')?.addEventListener('click',()=>activateAppMode('viewer'));
   $('#btnModePresentation')?.addEventListener('click',openPresentationAccessChoice);
-  $('#btnCorporateAccess')?.addEventListener('click',()=>{$('#presentationAccessChoiceDialog')?.close();openPresentationLogin();});
-  $('#btnCommonUserAccess')?.addEventListener('click',()=>{$('#presentationAccessChoiceDialog')?.close();$('#commonUserLoginForm')?.reset();setAccessMessage('#commonLoginError');$('#commonUserLoginDialog')?.showModal();setTimeout(()=>$('#commonLoginUsername')?.focus(),0);});
   $('#btnChangeMode')?.addEventListener('click',showModeGate);
   $('#btnChangeModeTop')?.addEventListener('click',showModeGate);
   $('#btnOpenUserAdmin')?.addEventListener('click',openUserAdmin);
@@ -228,15 +323,17 @@ function wireAccessModes(){
   $('#presentationLoginForm')?.addEventListener('submit',async event=>{
     event.preventDefault();setAccessMessage('#presentationLoginError');
     const email=normalize($('#presentationEmail').value).toLocaleLowerCase('pt-BR');
-    if(!/^[^\s@]+@vcimentos\.com$/i.test(email)){setAccessMessage('#presentationLoginError','Digite um email corporativo válido terminado em @vcimentos.com.');return;}
-    savePresentationSession(email,'corporate');
+    if(!corporateEmail(email)){setAccessMessage('#presentationLoginError','Informe um e-mail terminado em @vcimentos.com.');return;}
+    savePresentationSession(email);
     $('#presentationLoginDialog').close();activateAppMode('presentation');
   });
-  $('#commonUserLoginForm')?.addEventListener('submit',async event=>{
-    event.preventDefault();setAccessMessage('#commonLoginError');
-    const user=await authenticateAccess($('#commonLoginUsername').value,$('#commonLoginPassword').value);
-    if(!user||user.role!=='user'){setAccessMessage('#commonLoginError','Usuário ou senha inválidos.');return;}
-    savePresentationSession(user.username,'common',user.id);$('#commonUserLoginDialog').close();activateAppMode('presentation');
+  $('#psmAccessForm').addEventListener('submit',event=>{
+    event.preventDefault();setAccessMessage('#psmAccessError');
+    if(appMode!=='presentation'||!readPresentationSession()){showModeGate();$('#psmAccessDialog').close();return;}
+    const email=normalize($('#psmAccessEmail').value).toLocaleLowerCase('pt-BR');
+    if(!registeredPsmUser(email)){setAccessMessage('#psmAccessError','E-mail não cadastrado. Solicite acesso ao administrador.');return;}
+    $('#psmAccessDialog').close();
+    if(savePsmRestoreSession(email))openPsmFilePicker();
   });
   $('#adminLoginForm')?.addEventListener('submit',async event=>{
     event.preventDefault();setAccessMessage('#adminLoginError');
@@ -254,30 +351,33 @@ function wireAccessModes(){
   $('#adminUserForm')?.addEventListener('submit',async event=>{
     event.preventDefault();setAccessMessage('#adminUserMessage');
     const users=readAccessUsers(),editingId=normalize($('#adminEditingUserId').value),username=normalize($('#adminUserName').value),password=$('#adminUserPassword').value,role=$('#adminUserRole').value==='admin'?'admin':'user';
-    if(!username){setAccessMessage('#adminUserMessage','Informe o usuário.');return;}
+    if(!username){setAccessMessage('#adminUserMessage','Informe o usuário ou e-mail.');return;}
+    if((role==='user'||username.includes('@'))&&!registeredEmail(username)){setAccessMessage('#adminUserMessage','Informe um e-mail válido.');return;}
     if(users.some(user=>user.id!==editingId&&normalize(user.username).toLocaleLowerCase('pt-BR')===username.toLocaleLowerCase('pt-BR'))){setAccessMessage('#adminUserMessage','Este usuário já existe.');return;}
-    if(!editingId&&!password){setAccessMessage('#adminUserMessage','Informe uma senha para o novo usuário.');return;}
-    if(password&&password.length<6){setAccessMessage('#adminUserMessage','A senha deve ter pelo menos 6 caracteres.');return;}
     const existing=users.find(user=>user.id===editingId);
+    if(role==='admin'&&!password&&!existing?.passwordHash){setAccessMessage('#adminUserMessage','Informe uma senha para o administrador.');return;}
+    if(role==='admin'&&password&&password.length<6){setAccessMessage('#adminUserMessage','A senha deve ter pelo menos 6 caracteres.');return;}
     if(existing){
       const removingLastAdmin=existing.role==='admin'&&role!=='admin'&&users.filter(user=>user.role==='admin').length===1;
       if(removingLastAdmin){setAccessMessage('#adminUserMessage','É necessário manter pelo menos um administrador.');return;}
-      existing.username=username;existing.role=role;if(password)existing.passwordHash=await hashAccessPassword(password);existing.updatedAt=new Date().toISOString();
-    }else users.push({id:uid(),username,passwordHash:await hashAccessPassword(password),role,createdAt:new Date().toISOString()});
+      existing.username=username;existing.role=role;
+      if(role==='admin'&&password)existing.passwordHash=await hashAccessPassword(password);
+      if(role==='user')delete existing.passwordHash;
+      existing.updatedAt=new Date().toISOString();
+    }else users.push({id:uid(),username,...(role==='admin'?{passwordHash:await hashAccessPassword(password)}:{}),role,createdAt:new Date().toISOString()});
     writeAccessUsers(users);
-    const session=readPresentationSession();if(existing&&session?.kind==='common'&&session.userId===existing.id&&password)localStorage.removeItem(PRESENTATION_SESSION_KEY);
     resetAdminUserForm();renderAdminUsers();setAccessMessage('#adminUserMessage',existing?'Usuário atualizado.':'Usuário cadastrado.');
   });
   $('#btnCancelUserEdit')?.addEventListener('click',()=>{resetAdminUserForm();setAccessMessage('#adminUserMessage');});
+  $('#adminUserRole').addEventListener('change',updateAdminPasswordField);
   $('#adminUserListBody')?.addEventListener('click',event=>{
     const editId=event.target.closest('[data-access-edit]')?.dataset.accessEdit;
-    if(editId){const user=readAccessUsers().find(item=>item.id===editId);if(!user)return;$('#adminEditingUserId').value=user.id;$('#adminUserName').value=user.username;$('#adminUserPassword').value='';$('#adminUserRole').value=user.role;$('#btnCancelUserEdit').hidden=false;setAccessMessage('#adminUserMessage','Deixe a senha vazia para manter a atual.');return;}
+    if(editId){const user=readAccessUsers().find(item=>item.id===editId);if(!user)return;$('#adminEditingUserId').value=user.id;$('#adminUserName').value=user.username;$('#adminUserPassword').value='';$('#adminUserRole').value=user.role;$('#btnCancelUserEdit').hidden=false;updateAdminPasswordField();setAccessMessage('#adminUserMessage',user.role==='admin'?'Deixe a senha vazia para manter a atual.':'Edite o e-mail autorizado.');return;}
     const deleteId=event.target.closest('[data-access-delete]')?.dataset.accessDelete;if(!deleteId)return;
     const users=readAccessUsers(),user=users.find(item=>item.id===deleteId);if(!user)return;
     if(user.role==='admin'&&users.filter(item=>item.role==='admin').length===1){setAccessMessage('#adminUserMessage','Não é possível excluir o último administrador.');return;}
     if(!confirm(`Excluir o usuário ${user.username}?`))return;
     writeAccessUsers(users.filter(item=>item.id!==deleteId));
-    if(readPresentationSession()?.userId===deleteId)localStorage.removeItem(PRESENTATION_SESSION_KEY);
     renderAdminUsers();resetAdminUserForm();setAccessMessage('#adminUserMessage','Usuário excluído.');
   });
   $('#btnAdminLogout')?.addEventListener('click',()=>{activeAdminUserId='';$('#adminPanelSection').hidden=true;$('#adminLoginSection').hidden=false;$('#adminLoginForm').reset();});
@@ -287,12 +387,22 @@ function wireAccessModes(){
 function formatDateBR(date){
   return new Intl.DateTimeFormat('pt-BR',{day:'2-digit',month:'2-digit',year:'numeric'}).format(date);
 }
-function getISOWeek(date){
+function getISOWeekInfo(date){
   const utc=new Date(Date.UTC(date.getFullYear(),date.getMonth(),date.getDate()));
   const day=utc.getUTCDay()||7;
   utc.setUTCDate(utc.getUTCDate()+4-day);
-  const yearStart=new Date(Date.UTC(utc.getUTCFullYear(),0,1));
-  return Math.ceil((((utc-yearStart)/86400000)+1)/7);
+  const year=utc.getUTCFullYear();
+  const yearStart=new Date(Date.UTC(year,0,1));
+  return{year,week:Math.ceil((((utc-yearStart)/86400000)+1)/7)};
+}
+function getISOWeek(date){return getISOWeekInfo(date).week;}
+function validPlanningYear(value){const year=Number(value);return Number.isInteger(year)&&year>=1900&&year<=9999?year:0;}
+function weeksInPlanningYear(year){return getISOWeek(new Date(Number(year),11,28,12));}
+function planningWeekKey(year,week){return `${year}-W${String(week).padStart(2,'0')}`;}
+function nextPlanningWeek(){
+  const today=new Date();today.setHours(12,0,0,0);
+  today.setDate(today.getDate()+(8-(today.getDay()||7)));
+  return getISOWeekInfo(today);
 }
 function updatePlanningWeek(){
   const today=new Date();
@@ -302,32 +412,27 @@ function updatePlanningWeek(){
   monday.setDate(today.getDate()+(1-day));
   const friday=new Date(monday);
   friday.setDate(monday.getDate()+4);
-  // O mapa corporativo utiliza 52 posições; uma eventual semana ISO 53 é exibida como semana 52.
-  const week=Math.min(52,getISOWeek(monday));
+  const {year,week}=getISOWeekInfo(monday);
   const weekEl=$('#planningWeek');
   const periodEl=$('#planningPeriod');
-  if(weekEl)weekEl.textContent=`Semana ${String(week).padStart(2,'0')}`;
+  if(weekEl)weekEl.textContent=`Semana ${String(week).padStart(2,'0')} · ${year}`;
   if(periodEl)periodEl.textContent=`${formatDateBR(monday)} a ${formatDateBR(friday)}`;
 }
 // Retorna a semana usada no nome e nos metadados do arquivo .psm.
 // Prioriza a semana selecionada no QUADRO QPP; quando nenhuma estiver selecionada,
 // utiliza a próxima semana de planejamento sem alterar o cabeçalho da semana atual.
 function getPlanningWeekData(){
+  ensureQppBoard();
+  const year=state.qppYear;
   let week=Number(state.qppCurrentWeek);
   if(state.qppSelectedWeeks.length)week=Number(state.qppSelectedWeeks[0]);
   else if(state.qppBoardFilter!=='all')week=Number(state.qppBoardFilter);
 
-  if(!Number.isInteger(week)||week<1||week>52){
-    const today=new Date();
-    today.setHours(12,0,0,0);
-    const day=today.getDay()||7;
-    const nextMonday=new Date(today);
-    nextMonday.setDate(today.getDate()+(8-day));
-    week=Math.min(52,getISOWeek(nextMonday));
-  }
+  if(!Number.isInteger(week)||week<1||week>weeksInPlanningYear(year))week=year===nextPlanningWeek().year?nextPlanningWeek().week:1;
 
-  const boardWeek=state.qppBoard.find(item=>Number(item.week)===week);
+  const boardWeek=state.qppBoard.find(item=>item.year===year&&Number(item.week)===week);
   return {
+    year,
     week,
     startDate:boardWeek?.days?.[0]?.date||null,
     endDate:boardWeek?.days?.[4]?.date||null
@@ -336,7 +441,49 @@ function getPlanningWeekData(){
 function uid(){return crypto.randomUUID?.()||`${Date.now()}-${Math.random()}`;}
 function qppValue(row){const value=normalize(row?.qpp).toUpperCase();if(value==='SIM'||value==='QPP')return 'QPP';if(value==='ROTINA')return 'Rotina';if(value==='PRIOR')return 'PRIOR';if(value==='EXEC')return 'EXEC';if(value==='REPR')return 'REPR';return 'Não';}
 function orderTypeValue(row){return upper(row?.tipoOrdem)==='SISTEMÁTICA'?'SISTEMÁTICA':'NÃO SISTEMÁTICA';}
-function normalizeOrderRecord(order={}){return{...order,criticidade:normalize(order.criticidade||order.abc),tipoOrdem:orderTypeValue(order)};}
+function normalizeNoteDate(value){
+  const text=normalize(value);
+  const iso=text.match(/^(\d{4})-(\d{2})-(\d{2})(?:$|T)/);
+  const br=text.match(/^(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4})$/);
+  if(!iso&&!br)return '';
+  const [year,month,day]=(iso?iso.slice(1):[br[3],br[2],br[1]]).map(Number);
+  const date=new Date(Date.UTC(year,month-1,day));
+  if(date.getUTCFullYear()!==year||date.getUTCMonth()!==month-1||date.getUTCDate()!==day)return '';
+  return `${String(year).padStart(4,'0')}-${String(month).padStart(2,'0')}-${String(day).padStart(2,'0')}`;
+}
+function normalizeOrderMaterial(item={}){
+  return {
+    ...item,
+    material:normalize(item.material),
+    descricao:normalize(item.descricao),
+    situacao:normalize(item.situacao),
+    quantidade:Math.max(0,num(item.quantidade)),
+    valorUnitario:Math.max(0,num(item.valorUnitario))
+  };
+}
+function materialTotal(item){return num(item.quantidade)*num(item.valorUnitario);}
+function materialSubtotal(order){return (order.materials||[]).reduce((total,item)=>total+materialTotal(item),0);}
+function currencyNumber(value){return num(String(value??'').replace(/R\s*\$/gi,'').trim());}
+function setOrderCost(order,value){
+  const amount=Math.round(Math.max(0,currencyNumber(value))*100)/100;
+  order.custo=amount;
+  if(Array.isArray(order.materials)){
+    if(Math.abs(amount-materialSubtotal(order))<0.005)delete order.custoManual;
+    else order.custoManual=amount;
+  }
+}
+function updateOrderMaterialCost(order){
+  if(Array.isArray(order.materials))order.custo=order.custoManual!=null?Math.max(0,num(order.custoManual)):materialSubtotal(order);
+  return order.custo;
+}
+function normalizeOrderRecord(order={}){
+  const record={...order,criticidade:normalize(order.criticidade||order.abc),tipoOrdem:orderTypeValue(order),dataNota:normalizeNoteDate(order.dataNota)};
+  if(Array.isArray(order.materials)){
+    record.materials=order.materials.filter(item=>item&&typeof item==='object').map(normalizeOrderMaterial);
+    updateOrderMaterialCost(record);
+  }
+  return record;
+}
 function isDailyCompleted(order){return order?.realizado===true||['SIM','TRUE','1','REALIZADO'].includes(upper(order?.realizado));}
 function isDailyPlanOrder(order){
   const classification=qppValue(order);
@@ -344,15 +491,23 @@ function isDailyPlanOrder(order){
 }
 function normalizeDailyObservations(value){
   if(!value||typeof value!=='object'||Array.isArray(value))return{};
-  return Object.fromEntries(Object.entries(value).map(([key,text])=>[String(key),String(text??'')]));
+  const observations={};
+  Object.entries(value).forEach(([key,text])=>{
+    const legacy=key.match(/^(\d{1,2}):(\d{4}-\d{2}-\d{2}|sem-data):(.*)$/);
+    const normalizedKey=legacy?`${legacyPlanningWeekKey(Number(legacy[1]),legacy[2])}:${legacy[2]}:${legacy[3]}`:key;
+    observations[normalizedKey]=String(text??'');
+  });
+  return observations;
+}
+function legacyPlanningWeekKey(week,date){
+  const matchingBoard=state.qppBoard.find(item=>Number(item.week)===week&&item.days?.some(day=>day.date===date));
+  const day=/^\d{4}-\d{2}-\d{2}$/.test(date)?new Date(`${date}T12:00:00`):null;
+  const year=matchingBoard?.year||(day&&!Number.isNaN(day.getTime())?getISOWeekInfo(day).year:2026);
+  return planningWeekKey(year,week);
 }
 function lockDailyArchiveCyclesToFirstWeek(archive){
   const lockedWeeks=new Map();
-  const orderedWeeks=Object.entries(archive).sort(([,a],[,b])=>{
-    const firstA=Object.keys(a||{}).sort()[0]||'9999-12-31';
-    const firstB=Object.keys(b||{}).sort()[0]||'9999-12-31';
-    return firstA.localeCompare(firstB);
-  });
+  const orderedWeeks=Object.entries(archive).sort(([a],[b])=>a.localeCompare(b));
   orderedWeeks.forEach(([weekKey,days])=>{
     Object.keys(days).forEach(date=>{
       days[date]=days[date].filter(order=>{
@@ -371,33 +526,39 @@ function normalizeDailyOrderArchive(value){
   if(!value||typeof value!=='object'||Array.isArray(value))return{};
   const normalized={};
   Object.entries(value).forEach(([weekKey,days])=>{
-    const week=Number(weekKey);if(!Number.isInteger(week)||week<1||week>52||!days||typeof days!=='object'||Array.isArray(days))return;
-    const cleanDays={};
+    const explicit=weekKey.match(/^(\d{4})-W(\d{2})$/);
+    const week=Number(explicit?explicit[2]:weekKey);
+    if(!Number.isInteger(week)||week<1||week>53||!days||typeof days!=='object'||Array.isArray(days))return;
     Object.entries(days).forEach(([date,orders])=>{
       if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!Array.isArray(orders))return;
-      const seen=new Set();
+      const key=explicit?weekKey:legacyPlanningWeekKey(week,date);
+      const year=Number(key.slice(0,4));
+      const previous=normalized[key]?.[date]||[];
+      const seen=new Set(previous.map(dailyArchiveOrderKey));
       const cleanOrders=orders.map(order=>{
-        const normalizedOrder=normalizeOrderRecord({...order,dailyArchived:true,dailyArchiveWeek:week,dailyArchiveDate:date});
+        const normalizedOrder=normalizeOrderRecord({...order,dailyArchived:true,dailyArchiveYear:year,dailyArchiveWeek:week,dailyArchiveDate:date});
         normalizedOrder.dailyArchiveKey=dailyArchiveOrderKey(normalizedOrder);
         return normalizedOrder;
       }).filter(order=>{
         if(!order.dailyArchiveKey||seen.has(order.dailyArchiveKey)||!isDailyPlanOrder(order))return false;
         seen.add(order.dailyArchiveKey);return true;
       });
-      if(cleanOrders.length)cleanDays[date]=cleanOrders;
+      if(cleanOrders.length){normalized[key]??={};normalized[key][date]=[...previous,...cleanOrders];}
     });
-    if(Object.keys(cleanDays).length)normalized[String(week)]=cleanDays;
   });
   return lockDailyArchiveCyclesToFirstWeek(normalized);
 }
 function saveDailyPreferences(){
-  try{localStorage.setItem(DAILY_PREFERENCES_KEY,JSON.stringify({week:state.dailySelectedWeek,planningWeek:automaticPlanningWeek(),day:state.dailySelectedDay,promanPlants:state.dailySelectedPromanPlants,offices:state.dailySelectedOffices}));}
+  try{const planning=nextPlanningWeek();localStorage.setItem(DAILY_PREFERENCES_KEY,JSON.stringify({year:state.dailySelectedYear,week:state.dailySelectedWeek,planningYear:planning.year,planningWeek:planning.week,day:state.dailySelectedDay,promanPlants:state.dailySelectedPromanPlants,offices:state.dailySelectedOffices}));}
   catch(error){console.warn('Não foi possível salvar os filtros da Programação diária.',error);}
 }
 function loadDailyPreferences(){
   try{
     const saved=JSON.parse(localStorage.getItem(DAILY_PREFERENCES_KEY));if(!saved)return;
-    state.dailySelectedWeek=Number(saved.planningWeek)===automaticPlanningWeek()?(Number(saved.week)||automaticPlanningWeek()):automaticPlanningWeek();
+    const planning=nextPlanningWeek();
+    const samePlanningWeek=Number(saved.planningYear||2026)===planning.year&&Number(saved.planningWeek)===planning.week;
+    state.dailySelectedYear=samePlanningWeek?(validPlanningYear(saved.year)||planning.year):planning.year;
+    state.dailySelectedWeek=samePlanningWeek?(Number(saved.week)||planning.week):planning.week;
     state.dailySelectedDay=['0','1','2','3','4'].includes(String(saved.day))?String(saved.day):'';
     state.dailySelectedPromanPlants=Array.isArray(saved.promanPlants)?saved.promanPlants.filter(value=>['britagem','fabrica'].includes(value)):state.dailySelectedPromanPlants;
     state.dailySelectedOffices=Array.isArray(saved.offices)?saved.offices.map(upper).filter(Boolean):state.dailySelectedOffices;
@@ -407,117 +568,220 @@ function toast(msg){const el=$('#toast');el.textContent=msg;el.classList.add('sh
 function currentAuditUser(){
   if(appMode==='viewer')return{userId:'viewer',username:'Visualização'};
   const session=readPresentationSession();
-  return session?{userId:session.userId||session.identity,username:session.identity}:{userId:'unknown',username:'Não identificado'};
+  return session?{userId:session.identity,username:session.identity}:{userId:'unknown',username:'Não identificado'};
 }
-function log(action,details){const audit=currentAuditUser();state.history.unshift({id:uid(),date:new Date().toISOString(),action,details,...audit});state.history=state.history.slice(0,500);save();if(state.activeView==='historico')renderHistory();}
+function log(action,details,audit=currentAuditUser()){state.history.unshift({id:uid(),date:new Date().toISOString(),action,details,...audit});state.history=state.history.slice(0,500);save();if(state.activeView==='historico')renderHistory();}
 function syncActiveFilterBank(){
   if(state.activeFilterView==='dashboard'||state.activeFilterView==='ordens')state.filtersByView[state.activeFilterView]=cloneFilterState(state.filters);
 }
 function getProjectData(options={}){
   syncActiveFilterBank();
-  const project={orders:state.orders,systematicCatalog:state.systematicCatalog,systematicCatalogMeta:state.systematicCatalogMeta,capacity:state.capacity,capacityChartAreas:state.capacityChartAreas,capacityAreaSelectionExplicit:state.capacityAreaSelectionExplicit,capacityConsumptionOffice:state.capacityConsumptionOffice,dailySelectedWeek:state.dailySelectedWeek,dailySelectedDay:state.dailySelectedDay,dailySelectedPromanPlants:state.dailySelectedPromanPlants,dailySelectedOffices:state.dailySelectedOffices,dailyObservations:state.dailyObservations,dailyOrderArchive:state.dailyOrderArchive,history:state.history,qppBoard:state.qppBoard,qppSelectedWeeks:state.qppSelectedWeeks,meetings:state.meetings,filtersByView:state.filtersByView};
+  const project={orders:state.orders,systematicCatalog:state.systematicCatalog,systematicCatalogMeta:state.systematicCatalogMeta,capacity:state.capacity,capacityChartAreas:state.capacityChartAreas,capacityAreaSelectionExplicit:state.capacityAreaSelectionExplicit,capacityConsumptionOffice:state.capacityConsumptionOffice,dailySelectedWeek:state.dailySelectedWeek,dailySelectedDay:state.dailySelectedDay,dailySelectedPromanPlants:state.dailySelectedPromanPlants,dailySelectedOffices:state.dailySelectedOffices,dailyObservations:state.dailyObservations,dailyOrderArchive:state.dailyOrderArchive,history:state.history,qppBoard:state.qppBoard,qppSelectedWeeks:state.qppSelectedWeeks,qppCurrentWeek:state.qppCurrentWeek,qppShowHidden:state.qppShowHidden,meetings:state.meetings,filtersByView:state.filtersByView};
+  project.qppYear=state.qppYear;
+  project.dailySelectedYear=state.dailySelectedYear;
+  project.qppReferenceYear=nextPlanningWeek().year;
+  project.sapImportSources=state.sapImportSources||{};
   if(options.includeProman!==false)project.proman=window.PSMProMan?.getProjectData?.()||null;
   return project;
 }
+let sharedPresentationSettings=null;
+let serverStatus={state:'connecting',text:'Conectando ao servidor…'};
+let localBackupAvailable=false;
+const SERVER_BACKUP_KEY='psm-before-server-sync-2.19.10';
 function captureSharedPresentationSettings(){
-  return{
+  return {
     capacityChartAreas:[...state.capacityChartAreas],
     capacityAreaSelectionExplicit:state.capacityAreaSelectionExplicit,
     capacityConsumptionOffice:state.capacityConsumptionOffice,
+    qppYear:state.qppYear,
     qppSelectedWeeks:[...state.qppSelectedWeeks],
     qppCurrentWeek:state.qppCurrentWeek,
     qppShowHidden:state.qppShowHidden
   };
 }
-function normalizeSharedPresentationSettings(value={}){
-  const currentWeek=Number(value.qppCurrentWeek);
-  return{
-    capacityChartAreas:Array.isArray(value.capacityChartAreas)?value.capacityChartAreas.map(upper).filter(Boolean):[],
-    capacityAreaSelectionExplicit:value.capacityAreaSelectionExplicit===true||(Array.isArray(value.capacityChartAreas)&&value.capacityChartAreas.length>0),
-    capacityConsumptionOffice:upper(value.capacityConsumptionOffice),
-    qppSelectedWeeks:normalizeQppWeekSelection(value.qppSelectedWeeks),
-    qppCurrentWeek:Number.isInteger(currentWeek)&&currentWeek>=1&&currentWeek<=52?currentWeek:1,
-    qppShowHidden:value.qppShowHidden===true
-  };
-}
-function applySharedPresentationSettings(value){
-  const settings=normalizeSharedPresentationSettings(value);
-  state.sharedPresentationSettings=settings;
-  state.capacityChartAreas=[...settings.capacityChartAreas];
-  state.capacityAreaSelectionExplicit=settings.capacityAreaSelectionExplicit;
-  state.capacityConsumptionOffice=settings.capacityConsumptionOffice;
-  state.qppSelectedWeeks=[...settings.qppSelectedWeeks];
-  state.qppCurrentWeek=settings.qppCurrentWeek;
-  state.qppShowHidden=settings.qppShowHidden;
-}
 function getSharedProjectData(){
-  if(appMode==='presentation')state.sharedPresentationSettings=captureSharedPresentationSettings();
-  return{
-    schemaVersion:3,
-    orders:state.orders,
-    systematicCatalog:state.systematicCatalog,
-    systematicCatalogMeta:state.systematicCatalogMeta,
-    capacity:state.capacity,
-    dailyObservations:state.dailyObservations,
-    dailyOrderArchive:state.dailyOrderArchive,
-    history:state.history,
-    qppBoard:state.qppBoard,
-    meetings:state.meetings,
-    presentationSettings:state.sharedPresentationSettings||captureSharedPresentationSettings(),
-    proman:window.PSMProMan?.getSharedData?.()||window.PSMProMan?.getProjectData?.()||null
+  if(appMode==='presentation'||!sharedPresentationSettings)sharedPresentationSettings=captureSharedPresentationSettings();
+  return {
+    schemaVersion:4,
+    orders:state.orders,systematicCatalog:state.systematicCatalog,
+    systematicCatalogMeta:state.systematicCatalogMeta,sapImportSources:state.sapImportSources||{},
+    capacity:state.capacity,dailyObservations:state.dailyObservations,dailyOrderArchive:state.dailyOrderArchive,
+    history:state.history,qppBoard:state.qppBoard,meetings:state.meetings,
+    presentationSettings:sharedPresentationSettings,
+    proman:window.PSMProMan?.getSharedData?.()||null
   };
 }
-function applySharedProjectData(payload,metadata={}){
-  if(!payload||typeof payload!=='object')return;
-  state.orders=Array.isArray(payload.orders)?payload.orders.map(normalizeOrderRecord):[];
-  state.systematicCatalog=Array.isArray(payload.systematicCatalog)?payload.systematicCatalog.map(item=>({...item,tipoOrdem:'SISTEMÁTICA'})):[];
-  state.systematicCatalogMeta=payload.systematicCatalogMeta||{fileName:'',importedAt:'',total:state.systematicCatalog.length};
-  state.capacity=Array.isArray(payload.capacity)?payload.capacity:[];
-  state.dailyObservations=normalizeDailyObservations(payload.dailyObservations);
-  state.dailyOrderArchive=normalizeDailyOrderArchive(payload.dailyOrderArchive);
-  state.history=Array.isArray(payload.history)?payload.history:[];
-  state.qppBoard=Array.isArray(payload.qppBoard)?payload.qppBoard:[];
-  state.meetings=payload.meetings&&typeof payload.meetings==='object'?payload.meetings:{};
-  if(payload.presentationSettings&&typeof payload.presentationSettings==='object')applySharedPresentationSettings(payload.presentationSettings);
-  if(window.PSMProMan?.restoreSharedData)window.PSMProMan.restoreSharedData(payload.proman,false);
-  else window.PSMProMan?.restoreProjectData?.(payload.proman,false);
-  ensureQppBoard();
-  const meetingsUpdated=ensureMeetings();
-  try{localStorage.setItem(STORAGE_KEY,JSON.stringify(getProjectData({includeProman:false})));}catch(error){console.warn('Não foi possível atualizar a cópia local.',error);}
-  render();
-  if(state.activeView.startsWith('proman'))window.PSMProMan?.render?.();
-  if(meetingsUpdated)setTimeout(()=>save(),0);
-  if(!metadata.initial&&appMode)toast(metadata.updatedBy?`Dados atualizados por ${metadata.updatedBy}`:'Dados atualizados por outro usuário');
+function isEditingSharedData(){
+  const active=document.activeElement;
+  return Boolean(sapImportBusy||dailyArchiveSaveTimer||dailyObservationTimers.size||meetingSaveTimer||qppSaveTimer||document.querySelector('dialog[open]')||
+    (active?.matches?.('textarea:not([readonly]),input:not([readonly]):not([type=checkbox]):not([type=radio]):not([type=file]),[contenteditable="true"],select')&&
+      active.closest('.meeting-sheet,#ordersBody,#promanBacklogBody,#dailyPlanGrid,#qppBoardScroller,#capacityDialog')));
 }
-function save(){
-  let localSaved=true;
+async function preserveLocalBeforeServer(){
+  if(localBackupAvailable)return;
+  if(!localProjectExisted)return;
+  const snapshot=JSON.stringify(getProjectData());
+  await window.PSMStorage.writeLargeProject(SERVER_BACKUP_KEY,snapshot);
+  localBackupAvailable=true;
+  updateBackupButton();
+}
+function updateBackupButton(){
+  const button=$('#btnDownloadLocalBackup');
+  if(button)button.hidden=!localBackupAvailable||appMode!=='presentation';
+}
+async function applySharedProjectData(payload,metadata={}){
+  if(!payload||typeof payload!=='object'||!Array.isArray(payload.orders))throw new Error('A base compartilhada está inválida.');
+  if(metadata.initial)await preserveLocalBeforeServer();
+  undoReady=false;
   try{
-    // O PROMAN já mantém sua própria cópia local. Evitar a duplicação reduz
-    // bastante o tempo de bloqueio do navegador ao salvar bases grandes.
-    localStorage.setItem(STORAGE_KEY,JSON.stringify(getProjectData({includeProman:false})));
+    state.orders=payload.orders.map(normalizeOrderRecord);
+    state.systematicCatalog=Array.isArray(payload.systematicCatalog)?payload.systematicCatalog.map(item=>({...item,tipoOrdem:'SISTEMÁTICA'})):[];
+    state.systematicCatalogMeta=payload.systematicCatalogMeta||{fileName:'',importedAt:'',total:state.systematicCatalog.length};
+    state.sapImportSources=window.PSMSapImport.normalizeSources(payload.sapImportSources);
+    window.PSMSapImport.refreshMaterialStatuses(state.orders,state.sapImportSources);
+    state.capacity=Array.isArray(payload.capacity)?payload.capacity:[];
+    state.history=Array.isArray(payload.history)?payload.history:[];
+    state.meetings=payload.meetings&&typeof payload.meetings==='object'?payload.meetings:{};
+    const presentation=payload.presentationSettings||payload;
+    state.capacityChartAreas=Array.isArray(presentation.capacityChartAreas)?presentation.capacityChartAreas.map(upper).filter(Boolean):[];
+    state.capacityAreaSelectionExplicit=presentation.capacityAreaSelectionExplicit===true||state.capacityChartAreas.length>0;
+    state.capacityConsumptionOffice=upper(presentation.capacityConsumptionOffice);
+    const sharedYear=validPlanningYear(presentation.qppYear)||(payload.schemaVersion===3?2026:nextPlanningWeek().year);
+    restoreCalendarState({
+      ...payload,
+      qppYear:sharedYear,
+      dailySelectedYear:state.dailySelectedYear,
+      qppSelectedWeeks:presentation.qppSelectedWeeks,
+      qppCurrentWeek:presentation.qppCurrentWeek,
+      qppShowHidden:presentation.qppShowHidden
+    });
+    sharedPresentationSettings=captureSharedPresentationSettings();
+    if(payload.proman)window.PSMProMan?.restoreSharedData?.(payload.proman,false);
+    ensureMeetings();
+    expandedMaterialOrders.clear();
+    save({remote:true});
+    window.PSMUndo.reset(undoSections());
+    if(appInitialized){
+      render();
+      if(state.activeView.startsWith('proman'))window.PSMProMan?.render?.();
+      if(!metadata.initial&&appMode)toast('Dados atualizados do servidor');
+    }
+  }finally{undoReady=appInitialized;}
+}
+function undoSections(){
+  return {
+    orders:state.orders,systematicCatalog:state.systematicCatalog,systematicCatalogMeta:state.systematicCatalogMeta,
+    capacity:state.capacity,capacityChartAreas:state.capacityChartAreas,capacityAreaSelectionExplicit:state.capacityAreaSelectionExplicit,
+    dailyObservations:state.dailyObservations,dailyOrderArchive:state.dailyOrderArchive,qppBoard:state.qppBoard,meetings:state.meetings,
+    sapImportSources:state.sapImportSources||{},proman:window.PSMProMan?.getSharedData?.()||null
+  };
+}
+let undoReady=false, undoInProgress=false;
+function captureUndoState(){if(undoReady)window.PSMUndo.capture(undoSections());}
+async function undoLastChange(){
+  if(!hasPresentationAccess()||undoInProgress)return;
+  if(!window.PSMUndo.available()){toast('Nenhuma alteração para desfazer nesta sessão.');return;}
+  undoInProgress=true;
+  try{
+    await window.PSMUndo.undo(async previous=>{
+      for(const [key,value] of Object.entries(previous)){
+        if(key==='proman'){if(value)window.PSMProMan?.restoreSharedData?.(value,false);}
+        else state[key]=value;
+      }
+      expandedMaterialOrders.clear();
+      ensureQppBoard();ensureMeetings();
+      log('Alteração desfeita','Última alteração de dados desfeita pelo usuário.');
+      await save();
+      render();
+      window.PSMProMan?.render?.();
+    },undoSections);
+    toast('Última alteração desfeita.');
+  }catch(error){console.error(error);toast('Não foi possível desfazer a alteração.');}
+  finally{undoInProgress=false;}
+}
+function wireUndoShortcut(){
+  let focusedValue='';
+  const editable=target=>target?.matches?.('input:not([readonly]):not([type=checkbox]):not([type=radio]):not([type=file]),textarea,[contenteditable="true"]')&&!target.disabled;
+  const value=target=>target.isContentEditable?target.textContent:target.value;
+  document.addEventListener('focusin',event=>{if(editable(event.target))focusedValue=value(event.target);});
+  document.addEventListener('change',event=>{if(editable(event.target))focusedValue=value(event.target);});
+  document.addEventListener('keydown',event=>{
+    if(!(event.ctrlKey||event.metaKey)||event.shiftKey||event.altKey||event.key.toLowerCase()!=='z'||!hasPresentationAccess())return;
+    const target=event.target;
+    if(editable(target)&&(target.closest('#activityForm,#promanActivityForm,#activityPasteDialog')||value(target)!==focusedValue))return;
+    if(document.querySelector('dialog[open]'))return;
+    event.preventDefault();
+    captureUndoState();
+    undoLastChange();
+  });
+}
+function updateLocalSaveStatus(saveState='local',message='Salvo neste dispositivo'){
+  const dot=$('#saveStatus'),text=$('#saveStatusText');
+  if(dot){
+    dot.dataset.saveState=saveState;
+    dot.title=message;
+  }
+  if(text)text.textContent=message;
+}
+let expandedProjectStorage=false;
+let pendingProjectWrite=Promise.resolve();
+let projectSaveRevision=0;
+let appInitialized=false;
+let localProjectExisted=false;
+function updateServerSyncStatus(event){
+  serverStatus=event.detail||serverStatus;
+  const message=serverStatus.text||'Verificando servidor…';
+  updateLocalSaveStatus(serverStatus.state==='online'?'local':serverStatus.state==='error'?'error':'saving',message);
+  const text=$('#mobileSyncText'),bar=$('#syncBar'),gate=$('#modeGateSyncStatus');
+  if(text)text.textContent=message;
+  if(bar)bar.dataset.state=serverStatus.state||'connecting';
+  if(gate)gate.textContent=message;
+}
+async function save(options={}){
+  const remote=options.remote===true||window.PSMServerSync?.isApplyingRemote?.();
+  if(!remote)captureUndoState();
+  if(appInitialized&&!remote)window.PSMServerSync?.queueSave?.(getSharedProjectData(),currentAuditUser().username);
+  const revision=++projectSaveRevision;
+  try{
+    // Uma cópia completa inclui PROMAN e as bases SAP, mesmo quando excedem o localStorage.
+    const serialized=JSON.stringify(getProjectData());
+    if(!expandedProjectStorage){
+      try{localStorage.setItem(STORAGE_KEY,serialized);}
+      catch(error){
+        if(error?.name!=='QuotaExceededError')throw error;
+        expandedProjectStorage=true;
+      }
+    }
+    if(expandedProjectStorage){
+      const write=pendingProjectWrite.catch(()=>{}).then(async()=>{
+        await window.PSMStorage.writeLargeProject(STORAGE_KEY,serialized);
+        localStorage.setItem(STORAGE_KEY,JSON.stringify({__psmIndexedDb:true}));
+      });
+      pendingProjectWrite=write;
+      await write;
+    }
     saveAccessFiltersForMode();
+    if(!window.PSMServerSync?.isReady?.()&&serverStatus.state==='error'&&revision===projectSaveRevision)updateLocalSaveStatus('error',serverStatus.text);
+    return true;
   }
   catch(error){
-    localSaved=false;
-    console.warn('A cópia local está cheia; o envio ao servidor continuará.',error);
+    console.warn('Falha no salvamento local.',error);
+    if(revision===projectSaveRevision){
+      if(!window.PSMServerSync?.isReady?.()){
+        updateLocalSaveStatus('error','Não foi possível salvar neste dispositivo');
+        toast('Armazenamento local indisponível ou cheio. Exporte um arquivo PSM.');
+      }
+    }
+    return false;
   }
-  let serverQueued=false;
-  try{
-    if(!window.PSMServerSync?.isApplyingRemote?.())serverQueued=Boolean(window.PSMServerSync?.queueSave?.(getSharedProjectData(),currentAuditUser().username));
-  }catch(error){
-    console.error('Falha ao preparar o envio ao servidor:',error);
-  }
-  if(!localSaved&&serverQueued)toast('Cópia local cheia · alterações enviadas ao servidor');
-  else if(!localSaved)toast('Não foi possível salvar no navegador. Verifique a conexão.');
-  return localSaved||serverQueued;
 }
-function projectFileName(){const week=String(getPlanningWeekData().week).padStart(2,'0');const date=new Date().toISOString().slice(0,10);return`PSM_Semana_${week}_${date}.psm`;}
+function projectFileName(){const planning=getPlanningWeekData();const week=String(planning.week).padStart(2,'0');const date=new Date().toISOString().slice(0,10);return`PSM_${planning.year}_Semana_${week}_${date}.psm`;}
 async function exportProject(){
   try{
     if(!window.PSMProject?.save)throw new Error('O módulo de salvamento do PSM não foi carregado.');
-    save();
+    await save();
     const planningWeek=getPlanningWeekData();
-    await window.PSMProject.save(getProjectData(),projectFileName(),{planningWeek:planningWeek.week,startDate:planningWeek.startDate,endDate:planningWeek.endDate});
+    await window.PSMProject.save(getProjectData(),projectFileName(),{planningYear:planningWeek.year,planningWeek:planningWeek.week,startDate:planningWeek.startDate,endDate:planningWeek.endDate});
     log('PSM salvo','Backup completo exportado em arquivo .psm.');
     toast('PSM salvo com sucesso');
   }catch(error){
@@ -526,12 +790,19 @@ async function exportProject(){
   }
 }
 async function importProject(file){
+  if(!canRestorePsm()){toast('Somente um e-mail cadastrado pelo administrador pode abrir e substituir o PSM.');return;}
   const result=await window.PSMProject.open(file);
   const payload=result.payload;
-  if(!confirm('Abrir este PSM substituirá os dados atualmente salvos neste navegador. Deseja continuar?'))return;
+  if(!canRestorePsm()){toast('Seu acesso expirou. Entre novamente com um e-mail cadastrado.');return;}
+  if(!confirm('Abrir este PSM substituirá a base compartilhada de todos os usuários. Deseja continuar?'))return;
+  const authorization=readPsmRestoreSession();
+  if(!hasPresentationAccess()||!authorization){toast('Seu acesso expirou. Autorize novamente a abertura do PSM.');return;}
+  undoReady=false;
   state.orders=(payload.orders||[]).map(normalizeOrderRecord);
   state.systematicCatalog=(payload.systematicCatalog||[]).map(item=>({...item,tipoOrdem:'SISTEMÁTICA'}));
   state.systematicCatalogMeta=payload.systematicCatalogMeta||{fileName:'',importedAt:'',total:state.systematicCatalog.length};
+  state.sapImportSources=window.PSMSapImport.normalizeSources(payload.sapImportSources);
+  window.PSMSapImport.refreshMaterialStatuses(state.orders,state.sapImportSources);
   state.capacity=payload.capacity||[];
   state.capacityChartAreas=Array.isArray(payload.capacityChartAreas)?payload.capacityChartAreas.map(upper):[];
   state.capacityAreaSelectionExplicit=payload.capacityAreaSelectionExplicit===true||state.capacityChartAreas.length>0;
@@ -540,11 +811,9 @@ async function importProject(file){
   state.dailySelectedDay=['0','1','2','3','4'].includes(String(payload.dailySelectedDay))?String(payload.dailySelectedDay):'';
   state.dailySelectedPromanPlants=Array.isArray(payload.dailySelectedPromanPlants)?payload.dailySelectedPromanPlants.filter(value=>['britagem','fabrica'].includes(value)):[];
   state.dailySelectedOffices=Array.isArray(payload.dailySelectedOffices)?payload.dailySelectedOffices.map(upper).filter(Boolean):[];
-  state.dailyObservations=normalizeDailyObservations(payload.dailyObservations);
-  state.dailyOrderArchive=normalizeDailyOrderArchive(payload.dailyOrderArchive);
   state.history=payload.history||[];
-  state.qppBoard=payload.qppBoard||[];
-  state.qppSelectedWeeks=normalizeQppWeekSelection(payload.qppSelectedWeeks);
+  restoreCalendarState(payload);
+  saveDailyPreferences();
   state.meetings=payload.meetings||{};
   state.filtersByView={
     dashboard:cloneFilterState(payload.filtersByView?.dashboard),
@@ -556,16 +825,28 @@ async function importProject(file){
   state.page=1;
   window.PSMProMan?.restoreProjectData?.(payload.proman,false);
   ensureQppBoard();ensureMeetings();
-  log('PSM aberto',`Arquivo ${file.name} restaurado.`);
-  save();render();
-  toast('PSM aberto com sucesso');
+  window.PSMUndo.reset(undoSections());
+  undoReady=true;
+  log('PSM aberto',`Arquivo ${file.name} restaurado.`,{userId:authorization.userId,username:authorization.identity});
+  const saved=await save();render();
+  if(window.PSMServerSync?.isReady?.())await window.PSMServerSync.flush();
+  toast(saved?'PSM aberto com sucesso':'PSM aberto. O salvamento neste navegador falhou.');
 }
-function load(){
+async function load(){
   try{
-    const s=JSON.parse(localStorage.getItem(STORAGE_KEY));if(!s)return;
+    let s=JSON.parse(localStorage.getItem(STORAGE_KEY));
+    if(s?.__psmIndexedDb){
+      expandedProjectStorage=true;
+      const serialized=await window.PSMStorage.readLargeProject(STORAGE_KEY);
+      if(!serialized)throw new Error('A base local ampliada não foi encontrada.');
+      s=JSON.parse(serialized);
+    }
+    if(!s)return false;
     state.orders=(s.orders||[]).map(normalizeOrderRecord);
     state.systematicCatalog=(s.systematicCatalog||[]).map(item=>({...item,tipoOrdem:'SISTEMÁTICA'}));
     state.systematicCatalogMeta=s.systematicCatalogMeta||{fileName:'',importedAt:'',total:state.systematicCatalog.length};
+    state.sapImportSources=window.PSMSapImport.normalizeSources(s.sapImportSources);
+    window.PSMSapImport.refreshMaterialStatuses(state.orders,state.sapImportSources);
     state.capacity=s.capacity||[];
     state.capacityChartAreas=Array.isArray(s.capacityChartAreas)?s.capacityChartAreas.map(upper):[];
     state.capacityAreaSelectionExplicit=s.capacityAreaSelectionExplicit===true||state.capacityChartAreas.length>0;
@@ -574,48 +855,20 @@ function load(){
     state.dailySelectedDay=['0','1','2','3','4'].includes(String(s.dailySelectedDay))?String(s.dailySelectedDay):'';
     state.dailySelectedPromanPlants=Array.isArray(s.dailySelectedPromanPlants)?s.dailySelectedPromanPlants.filter(value=>['britagem','fabrica'].includes(value)):[];
     state.dailySelectedOffices=Array.isArray(s.dailySelectedOffices)?s.dailySelectedOffices.map(upper).filter(Boolean):[];
-    state.dailyObservations=normalizeDailyObservations(s.dailyObservations);
-    state.dailyOrderArchive=normalizeDailyOrderArchive(s.dailyOrderArchive);
     state.history=s.history||[];
-    state.qppBoard=s.qppBoard||[];
-    state.qppSelectedWeeks=normalizeQppWeekSelection(s.qppSelectedWeeks);
+    restoreCalendarState(s,true);
     state.meetings=s.meetings||{};
     state.filtersByView={dashboard:cloneFilterState(s.filtersByView?.dashboard),ordens:cloneFilterState(s.filtersByView?.ordens)};
     state.filters=cloneFilterState(state.filtersByView.dashboard);
-  }catch{}
+    if(s.proman)window.PSMProMan?.restoreProjectData?.(s.proman,false);
+    return true;
+  }catch(error){
+    console.error('Falha ao recuperar os dados locais.',error);
+    throw error;
+  }
 }
 
 const QPP_BOARD_MODEL=[{"week":1,"hidden":false,"days":[{"name":"Segunda-feira","date":"2025-12-29","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Terça-feira","date":"2025-12-30","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Quarta-feira","date":"2025-12-31","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"ESPAÇO CONFINADO","notes":""},{"name":"Quinta-feira","date":"2026-01-01","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"PROTEÇÃO DE MÁQUINAS","notes":""},{"name":"Sexta-feira","date":"2026-01-02","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"LIMPEZA E ORGANIZAÇÃO","notes":""}]},{"week":2,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-01-05","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"P1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Terça-feira","date":"2026-01-06","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"Z2","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Quarta-feira","date":"2026-01-07","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"BP","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Quinta-feira","date":"2026-01-08","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"E1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Sexta-feira","date":"2026-01-09","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""}]},{"week":3,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-01-12","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"P2","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"1GPZ1_26","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Terça-feira","date":"2026-01-13","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"BP","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"1GPZ1_26","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Quarta-feira","date":"2026-01-14","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"12MC","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"1GPZ1_26","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Quinta-feira","date":"2026-01-15","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"R1/1GPZ1_26","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"1GPZ1_26","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Sexta-feira","date":"2026-01-16","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"1GPZ1_26","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"G1/1GPZ1_26","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""}]},{"week":4,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-01-19","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"P1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"1GPZ1_26","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Terça-feira","date":"2026-01-20","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"1GPZ1_26","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"1GPZ1_26","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Quarta-feira","date":"2026-01-21","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"BS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Quinta-feira","date":"2026-01-22","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Sexta-feira","date":"2026-01-23","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""}]},{"week":5,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-01-26","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"P2","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Terça-feira","date":"2026-01-27","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"R1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"1GPA1_26","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Quarta-feira","date":"2026-01-28","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"K1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"1GPA1_26","safetyTheme":"ESPAÇO CONFINADO","notes":""},{"name":"Quinta-feira","date":"2026-01-29","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"12MC","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"1GPA1_26","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Sexta-feira","date":"2026-01-30","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"1GPA1_26","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"1GPA1_26","safetyTheme":"PROTEÇÃO DE MÁQUINAS","notes":""}]},{"week":6,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-02-02","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"P1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"1GPA1","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Terça-feira","date":"2026-02-03","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"Z1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"1GPA1","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Quarta-feira","date":"2026-02-04","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"E1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"1GPA1","safetyTheme":"ESPAÇO CONFINADO","notes":""},{"name":"Quinta-feira","date":"2026-02-05","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"1GPM1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"1GPA2","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Sexta-feira","date":"2026-02-06","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"1GPM1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"1GPA2","safetyTheme":"PROTEÇÃO DE MÁQUINAS","notes":""}]},{"week":7,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-02-09","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"P2","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"1GPM1","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Terça-feira","date":"2026-02-10","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"R1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"1GPM1","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Quarta-feira","date":"2026-02-11","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"1GPM1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"K1","safetyTheme":"ESPAÇO CONFINADO","notes":""},{"name":"Quinta-feira","date":"2026-02-12","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"1GPM1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"G1","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Sexta-feira","date":"2026-02-13","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"PROTEÇÃO DE MÁQUINAS","notes":""}]},{"week":8,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-02-16","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"P1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"1GPZ2","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Terça-feira","date":"2026-02-17","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"1GPZ2","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"1GPZ2","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Quarta-feira","date":"2026-02-18","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"1GPZ2","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"1GPZ2","safetyTheme":"ESPAÇO CONFINADO","notes":""},{"name":"Quinta-feira","date":"2026-02-19","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"1GPZ2","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"1GPZ2","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Sexta-feira","date":"2026-02-20","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"1GPZ2","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"1GPZ2","safetyTheme":"PROTEÇÃO DE MÁQUINAS","notes":""}]},{"week":9,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-02-23","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"P2","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"1GPZ2","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Terça-feira","date":"2026-02-24","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"1GPZ2","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"1GPZ2","safetyTheme":"ESPAÇO CONFINADO","notes":""},{"name":"Quarta-feira","date":"2026-02-25","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"BP","sazonalLabel":"ADM","sazonalSchedule":"08:00 - 18:00","sazonalActivity":"E1","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Quinta-feira","date":"2026-02-26","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"12MC","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"1GPZ2","safetyTheme":"LIMPEZA E ORGANIZAÇÃO","notes":""},{"name":"Sexta-feira","date":"2026-02-27","admLabel":"ADM","admSchedule":"08:00 - 18:00","admActivity":"R1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"LIMPEZA E ORGANIZAÇÃO","notes":""}]},{"week":10,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-03-02","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"P1","sazonalLabel":"ADM","sazonalSchedule":"08:00 - 17:00","sazonalActivity":"BS","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Terça-feira","date":"2026-03-03","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"K1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"PROTEÇÃO DE MÁQUINAS","notes":""},{"name":"Quarta-feira","date":"2026-03-04","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"GRANEL","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"ESPAÇO CONFINADO","notes":""},{"name":"Quinta-feira","date":"2026-03-05","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"Z1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"LIMPEZA E ORGANIZAÇÃO","notes":""},{"name":"Sexta-feira","date":"2026-03-06","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"LIMPEZA E ORGANIZAÇÃO","notes":""}]},{"week":11,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-03-09","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"P2","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"PROTEÇÃO DE MÁQUINAS","notes":""},{"name":"Terça-feira","date":"2026-03-10","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"Z2","sazonalLabel":"ADM","sazonalSchedule":"08:00 - 17:00","sazonalActivity":"BP","safetyTheme":"ESPAÇO CONFINADO","notes":""},{"name":"Quarta-feira","date":"2026-03-11","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"E1","sazonalLabel":"ADM","sazonalSchedule":"08:00 - 17:00","sazonalActivity":"","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Quinta-feira","date":"2026-03-12","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"R1","sazonalLabel":"Sazonal","sazonalSchedule":"16:00 - 21:00","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"ESPAÇO CONFINADO","notes":""},{"name":"Sexta-feira","date":"2026-03-13","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"IÇAMENTO DE CARGAS","notes":""}]},{"week":12,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-03-16","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"P1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"12MC","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Terça-feira","date":"2026-03-17","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"BS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Quarta-feira","date":"2026-03-18","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"ADM","sazonalSchedule":"08:00 - 17:00","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"PROTEÇÃO DE MAQUINAS","notes":""},{"name":"Quinta-feira","date":"2026-03-19","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"NR-35","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Sexta-feira","date":"2026-03-20","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"G1","safetyTheme":"LIMPEZA E ORGANIZAÇÃO","notes":""}]},{"week":13,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-03-23","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"P2","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Terça-feira","date":"2026-03-24","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"R1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"MUNCK","notes":""},{"name":"Quarta-feira","date":"2026-03-25","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"BP","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"PROTEÇÃO DE MAQUINAS","notes":""},{"name":"Quinta-feira","date":"2026-03-26","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"ESPAÇO CONFINADO","notes":""},{"name":"Sexta-feira","date":"2026-03-27","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"PROTEÇÃO DE MAQUINAS","notes":""}]},{"week":14,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-03-30","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS/5S","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS/5S","safetyTheme":"LIMPEZA E ORGANIZAÇÃO","notes":""},{"name":"Terça-feira","date":"2026-03-31","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS/5S","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS/5S","safetyTheme":"LIMPEZA E ORGANIZAÇÃO","notes":""},{"name":"Quarta-feira","date":"2026-04-01","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"GRANEL/5S","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"LIMPEZA E ORGANIZAÇÃO","notes":""},{"name":"Quinta-feira","date":"2026-04-02","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"BE/5S","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"LIMPEZA E ORGANIZAÇÃO","notes":""},{"name":"Sexta-feira","date":"2026-04-03","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"FERIADO","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"FERIADO","safetyTheme":"PROTEÇÃO DE MAQUINAS","notes":""}]},{"week":15,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-04-06","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"P1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"TREINAMENTO","notes":""},{"name":"Terça-feira","date":"2026-04-07","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"R1","sazonalLabel":"ADM","sazonalSchedule":"08:00 - 17:00","sazonalActivity":"PRÉ-GP","safetyTheme":"","notes":""},{"name":"Quarta-feira","date":"2026-04-08","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"BP","sazonalLabel":"ADM","sazonalSchedule":"08:00 - 17:00","sazonalActivity":"Z2","safetyTheme":"GUINDASTE","notes":""},{"name":"Quinta-feira","date":"2026-04-09","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"PRÉ-GP","sazonalLabel":"ADM","sazonalSchedule":"08:00 - 17:00","sazonalActivity":"G1","safetyTheme":"","notes":""},{"name":"Sexta-feira","date":"2026-04-10","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"PRÉ-GP","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"GUINDASTE","notes":""}]},{"week":16,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-04-13","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"P2","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"PRÉ-GP","safetyTheme":"PROTEÇÃO DE MÁQUINAS","notes":""},{"name":"Terça-feira","date":"2026-04-14","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"BS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"PRÉ-GP","safetyTheme":"PROTEÇÃO DE MÁQUINAS","notes":""},{"name":"Quarta-feira","date":"2026-04-15","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"PRÉ-GP","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"PRÉ-GP","safetyTheme":"PROTEÇÃO DE MÁQUINAS","notes":""},{"name":"Quinta-feira","date":"2026-04-16","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"1GPW1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"1GPW1","safetyTheme":"PROTEÇÃO DE MÁQUINAS","notes":""},{"name":"Sexta-feira","date":"2026-04-17","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"1GPW1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"1GPW1","safetyTheme":"","notes":""}]},{"week":17,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-04-20","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"P1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"1GPW1","safetyTheme":"PROTEÇÃO DE MÁQUINAS","notes":""},{"name":"Terça-feira","date":"2026-04-21","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"FERIADO","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"FERIADO","safetyTheme":"Dia de Tiradentes","notes":""},{"name":"Quarta-feira","date":"2026-04-22","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"BP","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"1GPW1","safetyTheme":"PROTEÇÃO DE MÁQUINAS","notes":""},{"name":"Quinta-feira","date":"2026-04-23","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"1GPW1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"1GPW1","safetyTheme":"PROTEÇÃO DE MÁQUINAS","notes":""},{"name":"Sexta-feira","date":"2026-04-24","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"1GPW1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"1GPW1","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""}]},{"week":18,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-04-27","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"P2","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"1GPW1","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Terça-feira","date":"2026-04-28","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"BS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"1GPW1","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Quarta-feira","date":"2026-04-29","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"1GPW1","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Quinta-feira","date":"2026-04-30","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"1GPW1","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Sexta-feira","date":"2026-05-01","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"1GPW1","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""}]},{"week":19,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-05-04","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"P1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"BP","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Terça-feira","date":"2026-05-05","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"Z2","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"PROTEÇÃO DE MÁQUINAS","notes":""},{"name":"Quarta-feira","date":"2026-05-06","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"GRANEL","sazonalLabel":"ADM","sazonalSchedule":"08:00 - 17:00","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"PROTEÇÃO DE MÁQUINAS","notes":""},{"name":"Quinta-feira","date":"2026-05-07","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"12MC","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Sexta-feira","date":"2026-05-08","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"LIMPEZA E ORGANIZAÇÃO","notes":""}]},{"week":20,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-05-11","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"P2","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Terça-feira","date":"2026-05-12","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"R1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Quarta-feira","date":"2026-05-13","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"BS","sazonalLabel":"Sazonal","sazonalSchedule":"08:00 - 17:00","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"PROTEÇÃO DE MÁQUINAS","notes":""},{"name":"Quinta-feira","date":"2026-05-14","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"Z1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"LIMPEZA E ORGANIZAÇÃO","notes":""},{"name":"Sexta-feira","date":"2026-05-15","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"PROTEÇÃO DE MÁQUINAS","notes":""}]},{"week":21,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-05-18","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"P1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""},{"name":"Terça-feira","date":"2026-05-19","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"BP","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""},{"name":"Quarta-feira","date":"2026-05-20","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"12MC","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"K1","safetyTheme":"","notes":""},{"name":"Quinta-feira","date":"2026-05-21","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"G1","safetyTheme":"","notes":""},{"name":"Sexta-feira","date":"2026-05-22","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""}]},{"week":22,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-05-25","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"P2","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""},{"name":"Terça-feira","date":"2026-05-26","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"R1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""},{"name":"Quarta-feira","date":"2026-05-27","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"BS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""},{"name":"Quinta-feira","date":"2026-05-28","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"E1 / 12MC","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""},{"name":"Sexta-feira","date":"2026-05-29","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""}]},{"week":23,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-06-01","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"P1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""},{"name":"Terça-feira","date":"2026-06-02","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"Z1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""},{"name":"Quarta-feira","date":"2026-06-03","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"GRANEL","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""},{"name":"Quinta-feira","date":"2026-06-04","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"K1/BP","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""},{"name":"Sexta-feira","date":"2026-06-05","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""}]},{"week":24,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-06-08","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"P2","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Terça-feira","date":"2026-06-09","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"E1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"PROTEÇÃO DE MÁQUINAS","notes":""},{"name":"Quarta-feira","date":"2026-06-10","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"R1/12MC","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"PROTEÇÃO DE MÁQUINAS","notes":""},{"name":"Quinta-feira","date":"2026-06-11","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"BS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"G1","safetyTheme":"PROTEÇÃO DE MÁQUINAS","notes":""},{"name":"Sexta-feira","date":"2026-06-12","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"PROTEÇÃO DE MÁQUINAS","notes":""}]},{"week":25,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-06-15","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"P1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""},{"name":"Terça-feira","date":"2026-06-16","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"BP","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""},{"name":"Quarta-feira","date":"2026-06-17","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""},{"name":"Quinta-feira","date":"2026-06-18","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"Z2","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""},{"name":"Sexta-feira","date":"2026-06-19","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""}]},{"week":26,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-06-22","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"P2","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""},{"name":"Terça-feira","date":"2026-06-23","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"R1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""},{"name":"Quarta-feira","date":"2026-06-24","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"12MC","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""},{"name":"Quinta-feira","date":"2026-06-25","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"BS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""},{"name":"Sexta-feira","date":"2026-06-26","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""}]},{"week":27,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-06-29","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""},{"name":"Terça-feira","date":"2026-06-30","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""},{"name":"Quarta-feira","date":"2026-07-01","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"GRANEL","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""},{"name":"Quinta-feira","date":"2026-07-02","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"BP","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""},{"name":"Sexta-feira","date":"2026-07-03","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"R1-OPORT.","safetyTheme":"","notes":""}]},{"week":28,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-07-06","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"P2","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Terça-feira","date":"2026-07-07","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"12MC","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Quarta-feira","date":"2026-07-08","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"GRANEL","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"PROTEÇÃO DE MÁQUINAS","notes":""},{"name":"Quinta-feira","date":"2026-07-09","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"Z1/BS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"PROTEÇÃO DE MÁQUINAS","notes":""},{"name":"Sexta-feira","date":"2026-07-10","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"R1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""}]},{"week":29,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-07-13","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"P1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"PROTEÇÃO DE MÁQUINAS","notes":""},{"name":"Terça-feira","date":"2026-07-14","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"Z2","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Quarta-feira","date":"2026-07-15","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"K1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Quinta-feira","date":"2026-07-16","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"BP/E1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Sexta-feira","date":"2026-07-17","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"LIMPEZA E ORGANIZAÇÃO","notes":""}]},{"week":30,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-07-20","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"P2","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Terça-feira","date":"2026-07-21","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"BS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Quarta-feira","date":"2026-07-22","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"R1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Quinta-feira","date":"2026-07-23","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"12MC","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Sexta-feira","date":"2026-07-24","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""}]},{"week":31,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-07-27","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"P1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Terça-feira","date":"2026-07-28","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"BP","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Quarta-feira","date":"2026-07-29","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"G1","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Quinta-feira","date":"2026-07-30","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""},{"name":"Sexta-feira","date":"2026-07-31","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"BLOQUEIO DE ENERGIAS","notes":""}]},{"week":32,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-08-03","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"P2","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Içamento de carga","notes":""},{"name":"Terça-feira","date":"2026-08-04","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"Z1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Içamento de carga","notes":""},{"name":"Quarta-feira","date":"2026-08-05","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"K1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Içamento de carga","notes":""},{"name":"Quinta-feira","date":"2026-08-06","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"R1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"BS","safetyTheme":"Içamento de carga","notes":""},{"name":"Sexta-feira","date":"2026-08-07","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio","notes":""}]},{"week":33,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-08-10","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"P1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""},{"name":"Terça-feira","date":"2026-08-11","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"E1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""},{"name":"Quarta-feira","date":"2026-08-12","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"BP","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""},{"name":"Quinta-feira","date":"2026-08-13","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"12MC","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""},{"name":"Sexta-feira","date":"2026-08-14","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"G1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""}]},{"week":34,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-08-17","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"P2","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""},{"name":"Terça-feira","date":"2026-08-18","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"Z2","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""},{"name":"Quarta-feira","date":"2026-08-19","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"BS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""},{"name":"Quinta-feira","date":"2026-08-20","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"R1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""},{"name":"Sexta-feira","date":"2026-08-21","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Içamento de carga","notes":""}]},{"week":35,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-08-24","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"P1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""},{"name":"Terça-feira","date":"2026-08-25","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"BP","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""},{"name":"Quarta-feira","date":"2026-08-26","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"12MC","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""},{"name":"Quinta-feira","date":"2026-08-27","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""},{"name":"Sexta-feira","date":"2026-08-28","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""}]},{"week":36,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-08-31","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"P2","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""},{"name":"Terça-feira","date":"2026-09-01","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"R1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""},{"name":"Quarta-feira","date":"2026-09-02","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"GRANEL","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""},{"name":"Quinta-feira","date":"2026-09-03","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"Z1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""},{"name":"Sexta-feira","date":"2026-09-04","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"BS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""}]},{"week":37,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-09-07","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"FERIADO","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"FERIADO","safetyTheme":"Bloqueio de energia","notes":""},{"name":"Terça-feira","date":"2026-09-08","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"P1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia","notes":""},{"name":"Quarta-feira","date":"2026-09-09","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"BP","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"12MC","safetyTheme":"Bloqueio de energia","notes":""},{"name":"Quinta-feira","date":"2026-09-10","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"K1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"E1","safetyTheme":"Bloqueio de energia","notes":""},{"name":"Sexta-feira","date":"2026-09-11","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"G1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia","notes":""}]},{"week":38,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-09-14","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"P2","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia ","notes":""},{"name":"Terça-feira","date":"2026-09-15","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"Z2","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia ","notes":""},{"name":"Quarta-feira","date":"2026-09-16","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"BS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""},{"name":"Quinta-feira","date":"2026-09-17","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"R1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"","notes":""},{"name":"Sexta-feira","date":"2026-09-18","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia ","notes":""}]},{"week":39,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-09-21","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"P1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia","notes":""},{"name":"Terça-feira","date":"2026-09-22","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"BP","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia","notes":""},{"name":"Quarta-feira","date":"2026-09-23","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"12MC","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia","notes":""},{"name":"Quinta-feira","date":"2026-09-24","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia","notes":""},{"name":"Sexta-feira","date":"2026-09-25","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia","notes":""}]},{"week":40,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-09-28","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"P2","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia","notes":""},{"name":"Terça-feira","date":"2026-09-29","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"Z1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia","notes":""},{"name":"Quarta-feira","date":"2026-09-30","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"BS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia","notes":""},{"name":"Quinta-feira","date":"2026-10-01","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"K1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia","notes":""},{"name":"Sexta-feira","date":"2026-10-02","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"E1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia","notes":""}]},{"week":41,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-10-05","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"P1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia","notes":""},{"name":"Terça-feira","date":"2026-10-06","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"BP","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia","notes":""},{"name":"Quarta-feira","date":"2026-10-07","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"P1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia","notes":""},{"name":"Quinta-feira","date":"2026-10-08","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"12MC","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia","notes":""},{"name":"Sexta-feira","date":"2026-10-09","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"R1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia","notes":""}]},{"week":42,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-10-12","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"P2","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia","notes":""},{"name":"Terça-feira","date":"2026-10-13","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"Z2","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia","notes":""},{"name":"Quarta-feira","date":"2026-10-14","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"BS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia","notes":""},{"name":"Quinta-feira","date":"2026-10-15","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia","notes":""},{"name":"Sexta-feira","date":"2026-10-16","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia","notes":""}]},{"week":43,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-10-19","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"P1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia","notes":""},{"name":"Terça-feira","date":"2026-10-20","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"R1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia","notes":""},{"name":"Quarta-feira","date":"2026-10-21","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"BP","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia","notes":""},{"name":"Quinta-feira","date":"2026-10-22","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"12MC","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia","notes":""},{"name":"Sexta-feira","date":"2026-10-23","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia","notes":""}]},{"week":44,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-10-26","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"P2","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia","notes":""},{"name":"Terça-feira","date":"2026-10-27","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"BS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia","notes":""},{"name":"Quarta-feira","date":"2026-10-28","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia","notes":""},{"name":"Quinta-feira","date":"2026-10-29","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia","notes":""},{"name":"Sexta-feira","date":"2026-10-30","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia","notes":""}]},{"week":45,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-11-02","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"P1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia ","notes":""},{"name":"Terça-feira","date":"2026-11-03","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"Z1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia ","notes":""},{"name":"Quarta-feira","date":"2026-11-04","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"BP/GRANEL","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia ","notes":""},{"name":"Quinta-feira","date":"2026-11-05","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"E1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia ","notes":""},{"name":"Sexta-feira","date":"2026-11-06","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"12MC","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia ","notes":""}]},{"week":46,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-11-09","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"P2","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia ","notes":""},{"name":"Terça-feira","date":"2026-11-10","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"K1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia ","notes":""},{"name":"Quarta-feira","date":"2026-11-11","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"R1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia ","notes":""},{"name":"Quinta-feira","date":"2026-11-12","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"BS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"G1","safetyTheme":"Bloqueio de energia ","notes":""},{"name":"Sexta-feira","date":"2026-11-13","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia ","notes":""}]},{"week":47,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-11-16","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"P1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia ","notes":""},{"name":"Terça-feira","date":"2026-11-17","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"Z2","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia ","notes":""},{"name":"Quarta-feira","date":"2026-11-18","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"BP","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia ","notes":""},{"name":"Quinta-feira","date":"2026-11-19","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"12MC","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia ","notes":""},{"name":"Sexta-feira","date":"2026-11-20","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia ","notes":""}]},{"week":48,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-11-23","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"P2","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia ","notes":""},{"name":"Terça-feira","date":"2026-11-24","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"R1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia ","notes":""},{"name":"Quarta-feira","date":"2026-11-25","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"BS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia ","notes":""},{"name":"Quinta-feira","date":"2026-11-26","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia ","notes":""},{"name":"Sexta-feira","date":"2026-11-27","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia ","notes":""}]},{"week":49,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-11-30","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"P1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia ","notes":""},{"name":"Terça-feira","date":"2026-12-01","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"Z1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia ","notes":""},{"name":"Quarta-feira","date":"2026-12-02","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"BP","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia ","notes":""},{"name":"Quinta-feira","date":"2026-12-03","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"E1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia ","notes":""},{"name":"Sexta-feira","date":"2026-12-04","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"12MC","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia ","notes":""}]},{"week":50,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-12-07","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"P2","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia ","notes":""},{"name":"Terça-feira","date":"2026-12-08","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"R1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia ","notes":""},{"name":"Quarta-feira","date":"2026-12-09","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"K1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia ","notes":""},{"name":"Quinta-feira","date":"2026-12-10","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"BS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia ","notes":""},{"name":"Sexta-feira","date":"2026-12-11","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"G1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia ","notes":""}]},{"week":51,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-12-14","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"P1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia ","notes":""},{"name":"Terça-feira","date":"2026-12-15","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"Z2","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia ","notes":""},{"name":"Quarta-feira","date":"2026-12-16","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"BP","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia ","notes":""},{"name":"Quinta-feira","date":"2026-12-17","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"12MC","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia ","notes":""},{"name":"Sexta-feira","date":"2026-12-18","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia ","notes":""}]},{"week":52,"hidden":false,"days":[{"name":"Segunda-feira","date":"2026-12-21","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"P2","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia ","notes":""},{"name":"Terça-feira","date":"2026-12-22","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"R1","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia ","notes":""},{"name":"Quarta-feira","date":"2026-12-23","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"BS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia ","notes":""},{"name":"Quinta-feira","date":"2026-12-24","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"ROTINA CÉLULAS","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 22:30","sazonalActivity":"ROTINA CÉLULAS","safetyTheme":"Bloqueio de energia ","notes":""},{"name":"Sexta-feira","date":"2026-12-25","admLabel":"ADM","admSchedule":"08:00 - 17:00","admActivity":"FERIADO","sazonalLabel":"Sazonal","sazonalSchedule":"14:30 - 21:30","sazonalActivity":"FERIADO","safetyTheme":"Bloqueio de energia ","notes":""}]}];
-
-function updateServerSyncStatus(event){
-  const detail=event?.detail||{};
-  const dot=$('#saveStatus'),text=$('#saveStatusText');
-  if(dot){dot.dataset.syncState=detail.state||'local';dot.title=detail.error||detail.text||'';}
-  if(text)text.textContent=detail.text||'Cópia local ativa';
-  const syncBar=$('#syncBar'),mobileText=$('#mobileSyncText');
-  if(syncBar)syncBar.dataset.state=detail.state||'local';
-  if(mobileText)mobileText.textContent=detail.text||'Cópia local ativa';
-  const startupText=$('#syncStartupText');
-  if(startupText&&!$('#syncStartupOverlay')?.hidden&&detail.text)startupText.textContent=detail.text;
-}
-async function startServerSync(){
-  const startupOverlay=$('#syncStartupOverlay');
-  if(startupOverlay)startupOverlay.hidden=false;
-  if(!window.PSMServerSync){
-    updateServerSyncStatus({detail:{state:'error',text:'Sincronização não carregada'}});
-    if(startupOverlay)startupOverlay.hidden=true;
-    return;
-  }
-  try{
-    await window.PSMServerSync.start({
-      getSnapshot:getSharedProjectData,
-      onSnapshot:applySharedProjectData,
-      getUser:()=>currentAuditUser().username
-    });
-  }finally{
-    if(startupOverlay)startupOverlay.hidden=true;
-  }
-}
 
 const sampleOrders=[
 {ordem:'156494663',descricao:'TEC PRO SUBSTITUIR ITENS DE DESGASTE',oficina:'MM-MEC',grupo:'CLK',area:'05W1',equipamento:'W1X30',criticidade:'20',prioridade:'3',hh:2,custo:6591.4,qpp:'Não',source:'exemplo'},
@@ -629,7 +882,8 @@ function filterValue(key,order){if(key==='qpp')return qppValue(order);if(key==='
 function orderMatchesFilters(order,excludedKey=''){
   const f=state.filters,searchTerms=parseSearchTerms(f.search);
   if(searchTerms.length){
-    const searchable=Object.values(order).map(value=>normalize(value).toLocaleLowerCase('pt-BR')).join(' ');
+    const materials=Array.isArray(order.materials)?order.materials.flatMap(item=>[item.material,item.descricao,item.situacao]):[];
+    const searchable=[...Object.values(order),...materials,order.dataNota?formatIsoDateBR(order.dataNota):''].map(value=>normalize(value).toLocaleLowerCase('pt-BR')).join(' ');
     if(!searchTerms.some(term=>searchable.includes(term)))return false;
   }
   return ['qpp','tipoOrdem','area','oficina','crit','obs'].every(key=>key===excludedKey||!f[key].length||f[key].includes(filterValue(key,order)));
@@ -683,6 +937,7 @@ function render(){
   const view=state.activeView;
   renderLists();
   renderSystematicStatus();
+  if(view==='importacoes')renderSapImportSlots();
   if($('#capacityDialog')?.open)renderCapacity();
   if(view==='dashboard'){
     renderFilters();renderKPIs();renderCharts();
@@ -733,8 +988,7 @@ function renderCapacityConsumption(){
   if(!officeSelect||!head||!body||!costBox)return;
   const qppOrders=state.orders.filter(order=>qppValue(order)==='QPP');
   const costOrders=state.orders.filter(order=>['QPP','Rotina'].includes(qppValue(order)));
-  const offices=[...new Set([...state.capacity.map(item=>upper(item.oficina)),...costOrders.map(item=>upper(item.oficina))].filter(Boolean))].sort((a,b)=>a.localeCompare(b,'pt-BR',{numeric:true}));
-  if(state.capacityConsumptionOffice&&!offices.includes(state.capacityConsumptionOffice))state.capacityConsumptionOffice='';
+  const offices=[...new Set([...state.capacity.map(item=>upper(item.oficina)),...costOrders.map(item=>upper(item.oficina)),state.capacityConsumptionOffice].filter(Boolean))].sort((a,b)=>a.localeCompare(b,'pt-BR',{numeric:true}));
   officeSelect.innerHTML=`<option value="">Todas as oficinas</option>${offices.map(office=>`<option value="${escapeHtml(office)}" ${office===state.capacityConsumptionOffice?'selected':''}>${escapeHtml(office)}</option>`).join('')}`;
 
   const office=state.capacityConsumptionOffice;
@@ -838,14 +1092,56 @@ function applyObservationFill(targetId){
   render();
   toast(`${changed.length} ${changed.length===1?'observação copiada':'observações copiadas'}`);
 }
+const expandedMaterialOrders=new Set();
+const fmtMaterialBRL=fmtBRL;
+const fmtMaterialQuantity=new Intl.NumberFormat('pt-BR',{maximumFractionDigits:6});
+const materialFields=[
+  {key:'material',label:'Material'},
+  {key:'descricao',label:'Descr. Material'},
+  {key:'situacao',label:'Situação'},
+  {key:'deposito',label:'Depósito'},
+  {key:'quantidade',label:'Qtd. Necessária',number:true},
+  {key:'valorUnitario',label:'Valor Unit.',number:true,currency:true},
+  {key:'valorTotal',label:'Valor Total',number:true,currency:true}
+];
+function materialFieldValue(item,field){return field==='valorTotal'?materialTotal(item):item[field];}
+function formatMaterialValue(field,value){
+  if(field==='valorTotal')return fmtMaterialBRL.format(num(value));
+  if(field==='valorUnitario')return fmtMaterialBRL.format(num(value));
+  if(field==='quantidade')return fmtMaterialQuantity.format(num(value));
+  return normalize(value);
+}
+function materialStatusTitle(item){
+  const available=item.estoqueDisponivel==null?'Não consultado':fmtMaterialQuantity.format(num(item.estoqueDisponivel));
+  return `Estoque livre MB52: ${available} · Quantidade necessária: ${fmtMaterialQuantity.format(num(item.quantidade))}`;
+}
+function renderMaterialDetails(order,viewer){
+  const items=Array.isArray(order.materials)?order.materials:[];
+  const orderId=escapeHtml(order.id);
+  const rows=items.map((item,index)=>`<tr>${materialFields.map(({key,label,number,currency})=>{
+    const value=materialFieldValue(item,key);
+    const attrs=`data-material-order="${orderId}" data-material-index="${index}" data-material-field="${key}" aria-label="${label} do material ${index+1} da OS ${escapeHtml(order.ordem)}"`;
+    const content=key==='situacao'?`<span class="material-field material-status-text" data-material-status title="${escapeHtml(materialStatusTitle(item))}">${escapeHtml(value||'—')}</span>`:
+      key==='deposito'?`<span class="material-field material-status-text" data-material-deposit>${escapeHtml(item.situacao==='EM ESTOQUE'?(value||''):'')}</span>`:
+      viewer?escapeHtml(formatMaterialValue(key,value)):
+      `<input class="material-field${currency?' material-currency-field':''}" type="${number&&!currency?'number':'text'}" ${number?'inputmode="decimal"':''} ${number&&!currency?'min="0" step="any"':''} ${attrs} value="${escapeHtml(currency?formatMaterialValue(key,value):value)}" />`;
+    return `<td class="material-col-${key}">${content}</td>`;
+  }).join('')}${viewer?'':`<td class="material-remove-cell"><button type="button" class="material-remove-button" data-material-remove="${orderId}" data-material-index="${index}" aria-label="Remover material ${index+1}">×</button></td>`}</tr>`).join('');
+  return `<tr class="order-material-detail" id="materials-${orderId}"><td colspan="${viewer?13:14}">
+    <section class="order-material-panel" aria-label="Materiais da OS ${escapeHtml(order.descricao||order.ordem)}">
+      <div class="order-material-heading"><strong>Materiais da OS ${escapeHtml(order.descricao||order.ordem)}</strong><span>${items.length} ${items.length===1?'material':'materiais'} · Total dos materiais <strong data-material-cost="${orderId}">${fmtMaterialBRL.format(materialSubtotal(order))}</strong></span>${viewer?'':`<button type="button" class="material-add-button" data-reset-order-cost="${orderId}" title="Voltar a calcular o custo pela soma dos materiais" ${order.custoManual==null?'hidden':''}>Recalcular custo</button><button type="button" class="material-add-button" data-material-add="${orderId}">＋ Material</button>`}</div>
+      ${items.length?`<table class="order-material-table"><thead><tr>${materialFields.map(({key,label})=>`<th class="material-col-${key}">${label}</th>`).join('')}${viewer?'':'<th class="material-remove-cell" aria-label="Remover"></th>'}</tr></thead><tbody>${rows}</tbody></table>`:'<p class="material-empty">Nenhum material cadastrado para esta ordem.</p>'}
+    </section></td></tr>`;
+}
 function renderTable(){
   const rows=getFiltered(),pages=Math.max(1,Math.ceil(rows.length/state.pageSize));
   state.page=Math.min(state.page,pages);
   const slice=rows.slice((state.page-1)*state.pageSize,state.page*state.pageSize);
   const viewer=isViewerMode();
   const inlineText=(o,field,value,label)=>viewer?escapeHtml(value):`<span class="order-inline-value" contenteditable="true" data-order-inline-id="${escapeHtml(o.id)}" data-order-inline-field="${field}" data-order-inline-before="${escapeHtml(value)}" role="textbox" aria-label="${label} da ordem ${escapeHtml(o.ordem)}">${escapeHtml(value)}</span>`;
-  $('#ordersBody').innerHTML=slice.map((o,index)=>`<tr data-order-id="${o.id}">
-    <td class="row-number-cell" aria-label="Linha ${(state.page-1)*state.pageSize+index+1}">${(state.page-1)*state.pageSize+index+1}</td>
+  $('#ordersBody').innerHTML=slice.map((o,index)=>`<tr data-order-id="${escapeHtml(o.id)}">
+    <td class="row-number-cell" aria-label="Linha ${(state.page-1)*state.pageSize+index+1}"><span class="order-row-index">${(state.page-1)*state.pageSize+index+1}</span><button type="button" class="material-toggle-button" data-material-toggle="${escapeHtml(o.id)}" aria-expanded="${expandedMaterialOrders.has(o.id)}" aria-controls="materials-${escapeHtml(o.id)}" aria-label="${expandedMaterialOrders.has(o.id)?'Fechar':'Abrir'} materiais da OS ${escapeHtml(o.ordem)}" title="${Array.isArray(o.materials)?o.materials.length:0} materiais">${expandedMaterialOrders.has(o.id)?'▾':'▸'}</button></td>
+    <td class="order-note-date-cell">${o.dataNota?escapeHtml(formatIsoDateBR(o.dataNota)):'-'}</td>
     <td>${inlineText(o,'ordem',normalize(o.ordem),'OS')}</td>
     <td title="${escapeHtml(o.descricao)}">${inlineText(o,'descricao',normalize(o.descricao),'Descrição')}</td>
     <td>${inlineText(o,'area',normalize(o.area),'Área')}</td>
@@ -854,12 +1150,12 @@ function renderTable(){
     <td class="orders-labor-cell">${viewer?fmtNum.format(num(o.maoObra)):`<span class="order-inline-value" contenteditable="true" inputmode="numeric" data-order-number-id="${escapeHtml(o.id)}" data-order-number-field="maoObra" data-order-number-before="${num(o.maoObra)}" role="textbox" aria-label="Mão de obra da ordem ${escapeHtml(o.ordem)}">${fmtNum.format(num(o.maoObra))}</span>`}</td>
     <td class="orders-duration-cell">${viewer?fmtNum.format(num(o.duracao)):`<span class="order-inline-value" contenteditable="true" inputmode="decimal" data-order-number-id="${escapeHtml(o.id)}" data-order-number-field="duracao" data-order-number-before="${num(o.duracao)}" role="textbox" aria-label="Duração da ordem ${escapeHtml(o.ordem)}">${fmtNum.format(num(o.duracao))}</span>`}</td>
     <td>${fmtNum.format(o.hh)}</td>
-    <td>${viewer?fmtBRL.format(o.custo):`<span class="order-inline-value" contenteditable="true" inputmode="decimal" data-order-number-id="${escapeHtml(o.id)}" data-order-number-field="custo" data-order-number-before="${num(o.custo)}" role="textbox" aria-label="Custo da ordem ${escapeHtml(o.ordem)}">${fmtNum.format(num(o.custo))}</span>`}</td>
+    <td class="order-cost-cell" data-order-cost="${escapeHtml(o.id)}">${viewer?fmtMaterialBRL.format(num(o.custo)):`<span class="order-inline-value" contenteditable="true" inputmode="decimal" data-order-number-id="${escapeHtml(o.id)}" data-order-number-field="custo" data-order-number-before="${num(o.custo)}" role="textbox" title="${o.custoManual!=null?'Custo ajustado manualmente':'Clique para editar o custo'}" aria-label="Custo da ordem ${escapeHtml(o.ordem)}">${fmtMaterialBRL.format(num(o.custo))}</span>`}</td>
     <td class="qpp-fill-cell">${viewer?`<span class="viewer-order-classification is-${qppValue(o)==='QPP'?'qpp':'routine'}">${escapeHtml(qppValue(o))}</span>`:`<div class="qpp-fill-control"><select class="qpp-select" data-qpp-id="${o.id}" aria-label="Classificação da ordem ${escapeHtml(o.ordem)}"><option value="Não" ${qppValue(o)==='Não'?'selected':''}>Não</option><option value="Rotina" ${qppValue(o)==='Rotina'?'selected':''}>Rotina</option><option value="QPP" ${qppValue(o)==='QPP'?'selected':''}>QPP</option><option value="PRIOR" ${qppValue(o)==='PRIOR'?'selected':''}>PRIOR</option><option value="EXEC" ${qppValue(o)==='EXEC'?'selected':''}>EXEC</option><option value="REPR" ${qppValue(o)==='REPR'?'selected':''}>REPR</option></select><span class="qpp-fill-handle" data-qpp-fill-id="${o.id}" role="button" tabindex="0" aria-label="Arrastar classificação da ordem ${escapeHtml(o.ordem)}" title="Arraste para copiar esta classificação"></span></div>`}</td>
     <td class="order-type-column"><span class="order-type-badge ${orderTypeValue(o)==='SISTEMÁTICA'?'is-systematic':'is-non-systematic'}">${escapeHtml(orderTypeValue(o))}</span></td>
     <td class="observation-fill-cell">${viewer?`<span class="viewer-order-observation">${escapeHtml(o.observacoes||'—')}</span>`:`<div class="observation-fill-control"><input class="observation-input" data-observation-id="${o.id}" value="${escapeHtml(o.observacoes||'')}" placeholder="Escreva uma observação..." aria-label="Observação da ordem ${escapeHtml(o.ordem)}"><span class="observation-fill-handle" data-observation-fill-id="${o.id}" role="button" tabindex="0" aria-label="Arrastar observação da ordem ${escapeHtml(o.ordem)}" title="Arraste para copiar esta observação"></span></div>`}</td>
     <td class="order-actions-cell">${viewer?'':`<div class="row-actions"><button data-edit="${o.id}">Editar</button><button data-delete="${o.id}">Excluir</button></div>`}</td>
-  </tr>`).join('')||'<tr><td colspan="14">Nenhuma ordem encontrada.</td></tr>';
+  </tr>${expandedMaterialOrders.has(o.id)?renderMaterialDetails(o,viewer):''}`).join('')||`<tr><td colspan="${viewer?13:14}">Nenhuma ordem encontrada.</td></tr>`;
   $('#pageInfo').textContent=`Página ${state.page} de ${pages} · ${rows.length} registros`;
 }
 function renderHistory(){$('#historyList').innerHTML=state.history.map(h=>`<div class="history-item"><strong>${escapeHtml(h.action)}</strong><div>${escapeHtml(h.details)}</div><small>${new Date(h.date).toLocaleString('pt-BR')} · Usuário: ${escapeHtml(h.username||'Não identificado')}</small></div>`).join('')||'<p>Nenhuma alteração registrada.</p>';}
@@ -867,7 +1163,7 @@ function renderLists(){const options=vals=>[...new Set(vals.filter(Boolean))].so
 function renderSystematicStatus(){
   const total=state.systematicCatalog.length,status=$('#systematicCatalogStatus'),bulk=$('#bulkCatalogStatus');
   const text=total?`${fmtNum.format(total)} sistemáticas disponíveis`:'SISTEMÁTICAS não carregada';
-  if(status){status.textContent=text;status.classList.toggle('is-loaded',Boolean(total));status.title=total?`${state.systematicCatalogMeta.fileName||'SISTEMÁTICAS'} · carregada em ${state.systematicCatalogMeta.importedAt?new Date(state.systematicCatalogMeta.importedAt).toLocaleString('pt-BR'):'data não informada'}`:'Carregue o arquivo SISTEMÁTICAS.xlsb para habilitar a inclusão em massa';}
+  if(status){status.textContent=text;status.classList.toggle('is-loaded',Boolean(total));status.title=total?`${state.systematicCatalogMeta.fileName||'SISTEMÁTICAS'} · carregada em ${state.systematicCatalogMeta.importedAt?new Date(state.systematicCatalogMeta.importedAt).toLocaleString('pt-BR'):'data não informada'}`:'Importe ORDEM SISTEMATICA IW38 para habilitar a inclusão em massa';}
   if(bulk)bulk.textContent=total?`${fmtNum.format(total)} ordens disponíveis no catálogo ${state.systematicCatalogMeta.fileName||'SISTEMÁTICAS'}`:'Catálogo SISTEMÁTICAS não carregado';
 }
 function escapeHtml(v){return normalize(v).replace(/[&<>"]/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]));}
@@ -930,137 +1226,87 @@ function deleteCapacityAt(index){
   log('HH disponível excluído',`${target.area} · ${target.oficina} removido.`);save();resetCapacityForm();render();
 }
 
-function parsePanelCompSheet(ws){
-  const rows=XLSX.utils.sheet_to_json(ws,{header:1,defval:null,raw:true});
-  const cleanHeader=v=>normalize(v).replace(/\s+/g,' ').toUpperCase();
-  const headerIndex=rows.findIndex(r=>r.some(v=>cleanHeader(v)==='ORDEM')&&r.some(v=>cleanHeader(v)==='TEXTO BREVE'));
-  if(headerIndex<0)throw new Error('Não foi possível localizar os cabeçalhos da aba PAINEL COMP.');
-
-  const headers=rows[headerIndex].map(cleanHeader);
-  const index=(...names)=>headers.findIndex(h=>names.some(n=>h===cleanHeader(n)));
-  const ix={
-    statusUsuario:index('Status usuário'),
-    statusSistema:index('Status do sistema'),
-    ordem:index('Ordem'),
-    descricao:index('Texto breve'),
-    oficina:index('Centro trab.respons.'),
-    grupo:index('Grp.plnj.PM'),
-    tipo:index('Tp.atvd.manut.'),
-    prioridade:index('Prioridade'),
-    criticidade:index('Criticidade','Crit.'),
-    abc:index('Código ABC'),
-    instalacao:index('Local de instalação'),
-    area:index('Localização'),
-    dataFim:index('Data-base do fim'),
-    duracao:index('Dur. Norm'),
-    pessoas:index('Número'),
-    custo:index('Valor')
-  };
-
-  if(ix.ordem<0||ix.descricao<0)throw new Error('As colunas Ordem e Texto breve não foram encontradas na aba PAINEL COMP.');
-
-  const previousByOrder=new Map(state.orders.map(o=>[normalize(o.ordem),o]));
-  return rows.slice(headerIndex+1)
-    .filter(r=>normalize(r[ix.ordem]))
-    .map(r=>{
-      const ordem=normalize(r[ix.ordem]);
-      const duracao=num(r[ix.duracao]);
-      const maoObra=num(r[ix.pessoas]);
-      const previous=previousByOrder.get(ordem);
-      return {
-        id:previous?.id||uid(),
-        tipo:normalize(r[ix.tipo]),
-        solicitante:'',
-        data:r[ix.dataFim]||'',
-        ordem,
-        descricao:normalize(r[ix.descricao]),
-        oficina:normalize(r[ix.oficina]),
-        grupo:normalize(r[ix.grupo]),
-        criticidade:previous?.criticidade||normalize(ix.criticidade>=0?r[ix.criticidade]:r[ix.abc]),
-        prioridade:normalize(r[ix.prioridade]),
-        abc:normalize(r[ix.abc]),
-        equipamento:normalize(r[ix.instalacao]),
-        area:normalize(r[ix.area]),
-        duracao,
-        maoObra,
-        hh:duracao*maoObra,
-        custo:num(r[ix.custo]),
-        qpp:previous?qppValue(previous):'Não',
-        statusUsuario:normalize(r[ix.statusUsuario]),
-         statusSistema:normalize(r[ix.statusSistema]),
-         status:[normalize(r[ix.statusUsuario]),normalize(r[ix.statusSistema])].filter(Boolean).join(' · '),
-         observacoes:previous?.observacoes||'',
-         realizado:previous?isDailyCompleted(previous):false,
-         completionDate:previous?.completionDate||'',
-         dailyPlanningCycleId:previous?.dailyPlanningCycleId||'',
-         tipoOrdem:previous?orderTypeValue(previous):'NÃO SISTEMÁTICA',
-         source:'complementares'
-      };
-    });
+let sapImportBusy=false;
+function renderSapImportSlots(){
+  const layouts=[
+    {target:'#sapComplementaresSlots',keys:['notes','qppOrders','qppOperations','planningReservations','qppReservations','stock']},
+    {target:'#sapSystematicSlots',keys:['systematicOrders','systematicOperations']}
+  ];
+  for(const layout of layouts){
+    const target=$(layout.target);
+    if(!target)continue;
+    target.innerHTML=layout.keys.map(key=>{
+      const source=state.sapImportSources?.[key],label=window.PSMSapImport.specs[key].label;
+      const summary=source?source.files.join(', ')+' · '+fmtNum.format(source.rows.length)+' registros':'Aguardando planilha';
+      return '<div class="sap-source-slot '+(source?'is-loaded':'')+'"><div><strong>'+escapeHtml(label)+'</strong><small>'+escapeHtml(summary)+'</small></div><label class="file-button">'+(source?'Substituir':'Selecionar')+'<input type="file" accept=".xlsx,.xlsm,.xlsb,.xls,.csv" data-sap-source="'+key+'" aria-label="Importar '+escapeHtml(label)+'" hidden '+(sapImportBusy?'disabled':'')+' /></label></div>';
+    }).join('');
+  }
 }
-
-async function importWorkbook(file){
-  const data=await file.arrayBuffer();
-  const wb=XLSX.read(data,{type:'array',cellDates:true});
-  const panelName=wb.SheetNames.find(n=>normalize(n).toUpperCase()==='PAINEL COMP');
-  if(!panelName)throw new Error('Aba PAINEL COMP não encontrada. Selecione o arquivo COMPLEMENTARES.xlsb.');
-  const imported=parsePanelCompSheet(wb.Sheets[panelName]);
-  const preserved=state.orders.filter(o=>!['PLANILHA','COMPLEMENTARES'].includes(upper(o.source)));
-  const preservedOrders=new Set(preserved.map(o=>normalize(o.ordem)));
-  state.orders=[...imported.filter(o=>!preservedOrders.has(normalize(o.ordem))),...preserved];
-  state.page=1;
-  log('Base COMPLEMENTARES importada',`${imported.length} ordens carregadas da aba PAINEL COMP de ${file.name}. O HH disponível manual foi mantido.`);
-  save();
-  render();
-  toast('PAINEL COMP importado com sucesso');
+function sapFeedback(group,message){
+  const el=$(group==='systematic'?'#sapSystematicFeedback':'#sapComplementaresFeedback');
+  if(el)el.textContent=message;
 }
-
-function parseSystematicCatalogSheet(ws){
-  const rows=XLSX.utils.sheet_to_json(ws,{header:1,defval:null,raw:true});
-  const cleanHeader=v=>normalize(v).replace(/\s+/g,' ').toUpperCase();
-  const headerIndex=rows.findIndex(r=>r.some(v=>cleanHeader(v)==='ORDEM')&&r.some(v=>cleanHeader(v)==='TEXTO BREVE')&&r.some(v=>cleanHeader(v)==='DUR. NORMAL'));
-  if(headerIndex<0)throw new Error('Não foi possível localizar os cabeçalhos da aba BASE SIST.');
-  const headers=rows[headerIndex].map(cleanHeader);
-  const index=(...names)=>headers.findIndex(h=>names.some(n=>h===cleanHeader(n)));
-  const ix={
-    ordem:index('Ordem'),descricao:index('Texto breve'),oficina:index('Centro trab.respons.'),
-    grupo:index('Grp.plnj.PM'),tipo:index('Tp.atvd.manut.'),prioridade:index('Prioridade'),
-    statusUsuario:index('Status usuário'),statusSistema:index('Status do sistema'),
-    equipamento:index('Local de instalação'),area:index('Localização'),abc:index('Código ABC'),
-    dataFim:index('Data-base do fim'),duracao:index('Dur. Normal'),pessoas:index('Pessoas'),
-    custo:index('Custos totais plan.'),solicitante:index('Solicitante')
-  };
-  if(ix.ordem<0||ix.descricao<0)throw new Error('As colunas Ordem e Texto breve não foram encontradas na aba BASE SIST.');
-  const catalog=new Map();
-  rows.slice(headerIndex+1).forEach(row=>{
-    const ordem=normalize(row[ix.ordem]);
-    if(!ordem)return;
-    const duracao=num(row[ix.duracao]),maoObra=num(row[ix.pessoas]);
-    catalog.set(ordem,{
-      ordem,descricao:normalize(row[ix.descricao]),oficina:upper(row[ix.oficina]),grupo:normalize(row[ix.grupo]),
-      tipo:normalize(row[ix.tipo]),solicitante:normalize(row[ix.solicitante]),data:row[ix.dataFim]||'',
-      criticidade:normalize(row[ix.abc]),abc:normalize(row[ix.abc]),prioridade:normalize(row[ix.prioridade]),
-      equipamento:normalize(row[ix.equipamento]),area:normalize(row[ix.area]),duracao,maoObra,
-      hh:duracao*maoObra,custo:num(row[ix.custo]),qpp:'Rotina',
-      statusUsuario:normalize(row[ix.statusUsuario]),statusSistema:normalize(row[ix.statusSistema]),
-      status:[normalize(row[ix.statusUsuario]),normalize(row[ix.statusSistema])].filter(Boolean).join(' · '),
-      observacoes:'',realizado:false,tipoOrdem:'SISTEMÁTICA',source:'sistematica'
-    });
-  });
-  return [...catalog.values()];
-}
-
-async function importSystematicWorkbook(file){
-  const data=await file.arrayBuffer();
-  const wb=XLSX.read(data,{type:'array',cellDates:true});
-  const sheetName=wb.SheetNames.find(name=>upper(name)==='BASE SIST');
-  if(!sheetName)throw new Error('Aba BASE SIST não encontrada. Selecione o arquivo SISTEMÁTICAS.xlsb.');
-  state.systematicCatalog=parseSystematicCatalogSheet(wb.Sheets[sheetName]);
-  state.systematicCatalogMeta={fileName:file.name,importedAt:new Date().toISOString(),total:state.systematicCatalog.length};
-  const updated=synchronizeSystematicBacklog(state.systematicCatalog);
-  log('Catálogo SISTEMÁTICAS carregado',`${state.systematicCatalog.length} ordens disponíveis. ${updated} ordem(ns) sistemática(s) que já estavam no backlog foram atualizadas com a nova base.`);
-  render();
-  toast(`${state.systematicCatalog.length} disponíveis · ${updated} no backlog atualizada(s)`);
+async function importSapFiles(files,group,requestedKey){
+  if(!files.length)return;
+  if(!hasPresentationAccess()){
+    toast('Entre na Apresentação com seu e-mail corporativo para importar planilhas.');
+    return;
+  }
+  if(sapImportBusy){toast('Aguarde a importação em andamento.');return;}
+  sapImportBusy=true;
+  renderSapImportSlots();
+  $('#fileInput').disabled=true;
+  $('#systematicFileInput').disabled=true;
+  sapFeedback(group,'Lendo e identificando as planilhas…');
+  try{
+    const result=await window.PSMSapImport.readFiles(files,group,requestedKey);
+    if(!hasPresentationAccess())throw new Error('Acesso encerrado durante a importação. Entre novamente.');
+    const changed=Object.keys(result.sources);
+    const next={...(state.sapImportSources||{}),...result.sources};
+    const masterKey=group==='systematic'?'systematicOrders':'qppOrders';
+    let summary='Planilhas guardadas. Importe a base de ordens para concluir.';
+    if(group==='systematic'){
+      const catalog=window.PSMSapImport.buildOrders(next,group,state.systematicCatalog,changed);
+      if(catalog){
+        state.systematicCatalog=catalog;
+        state.systematicCatalogMeta={fileName:next[masterKey].files.join(', '),importedAt:new Date().toISOString(),total:catalog.length};
+        const updated=synchronizeSystematicBacklog(catalog);
+        summary=fmtNum.format(catalog.length)+' ordens no catálogo · '+updated+' existentes no backlog atualizadas.';
+      }
+    }else{
+      const imported=window.PSMSapImport.buildOrders(next,group,state.orders,changed);
+      if(imported){
+        const preserved=state.orders.filter(order=>!['PLANILHA','COMPLEMENTARES','EXEMPLO'].includes(upper(order.source)));
+        const preservedOrders=new Set(preserved.map(order=>window.PSMSapImport.code(order.ordem)));
+        if(changed.includes(masterKey)){
+          captureSelectedDailyWeekOrders();
+          clearTimeout(dailyArchiveSaveTimer);dailyArchiveSaveTimer=0;
+        }
+        const mapped=imported.filter(order=>!preservedOrders.has(window.PSMSapImport.code(order.ordem))).map(order=>normalizeOrderRecord({...order,id:order.id||uid()}));
+        state.orders=[...mapped,...preserved];
+        summary=fmtNum.format(mapped.length)+' ordens COMPLEMENTARES atualizadas.';
+      }
+    }
+    state.sapImportSources=next;
+    if(group==='complementares')window.PSMSapImport.refreshMaterialStatuses(state.orders,next);
+    state.page=1;
+    const found=changed.map(key=>window.PSMSapImport.specs[key].label).join(', ');
+    const message=found+'\n'+summary+(result.skipped.length?'\nArquivos não identificados: '+result.skipped.join('; '):'');
+    log('Importação SAP',found+'. '+summary);
+    const saved=await save();
+    render();
+    sapFeedback(group,message+(saved?'':'\nNão foi possível gravar no navegador. Use Salvar PSM para guardar os dados.'));
+    toast(summary);
+  }catch(error){
+    console.error(error);
+    sapFeedback(group,error.message);
+    toast(error.message);
+  }finally{
+    sapImportBusy=false;
+    $('#fileInput').disabled=false;
+    $('#systematicFileInput').disabled=false;
+    renderSapImportSlots();
+  }
 }
 
 function parseBulkOrderNumbers(value){
@@ -1078,16 +1324,20 @@ function mergeSystematicOrder(existing,item){
     qpp:normalize(existing.qpp)||'Rotina',
     observacoes:existing.observacoes||'',
     realizado:existing.realizado??false,
+    completionDate:existing.completionDate||'',
+    dailyPlanningCycleId:existing.dailyPlanningCycleId||'',
+    materials:Array.isArray(existing.materials)?existing.materials:item.materials,
+    custo:existing.custo??item.custo,
     tipoOrdem:'SISTEMÁTICA',
     source:'sistematica'
   });
 }
 function synchronizeSystematicBacklog(catalogItems){
-  const catalog=new Map((catalogItems||[]).map(item=>[normalize(item.ordem),item]));
+  const catalog=new Map((catalogItems||[]).map(item=>[window.PSMSapImport.code(item.ordem),item]));
   let updated=0;
   state.orders=state.orders.map(order=>{
     if(orderTypeValue(order)!=='SISTEMÁTICA')return order;
-    const item=catalog.get(normalize(order.ordem));
+    const item=catalog.get(window.PSMSapImport.code(order.ordem));
     if(!item)return order;
     updated++;
     return mergeSystematicOrder(order,item);
@@ -1100,6 +1350,7 @@ function clearSystematicData(){
   const catalogTotal=state.systematicCatalog.length;
   const backlogIds=new Set(state.orders.filter(order=>orderTypeValue(order)==='SISTEMÁTICA').map(order=>order.id));
   state.systematicCatalog=[];
+  state.sapImportSources=window.PSMSapImport.clearGroup(state.sapImportSources,'systematic');
   state.systematicCatalogMeta={fileName:'',importedAt:'',total:0};
   state.orders=state.orders.filter(order=>!backlogIds.has(order.id));
   state.page=1;
@@ -1115,18 +1366,19 @@ function renderBulkOrderResult(result=null){
     section('Não encontradas','is-missing',result.missing,item=>`<div class="bulk-missing-item"><strong>${escapeHtml(item)}</strong><button type="button" data-register-missing="${escapeHtml(item)}">Cadastrar manualmente</button></div>`);
 }
 function processBulkSystematicOrders(){
-  if(!state.systematicCatalog.length){renderBulkOrderResult({added:[],existing:[],missing:parseBulkOrderNumbers($('#bulkOrdersInput').value)});toast('Carregue primeiro o arquivo SISTEMÁTICAS.xlsb');return;}
+  if(!state.systematicCatalog.length){renderBulkOrderResult({added:[],existing:[],missing:parseBulkOrderNumbers($('#bulkOrdersInput').value)});toast('Importe primeiro a base de ordens SISTEMÁTICAS');return;}
   const requested=parseBulkOrderNumbers($('#bulkOrdersInput').value);
   if(!requested.length){renderBulkOrderResult(null);toast('Informe ao menos um número de ordem');return;}
-  const catalog=new Map(state.systematicCatalog.map(item=>[normalize(item.ordem),item]));
-  const existingSet=new Set(state.orders.map(item=>normalize(item.ordem)));
+  const catalog=new Map(state.systematicCatalog.map(item=>[window.PSMSapImport.code(item.ordem),item]));
+  const existingSet=new Set(state.orders.map(item=>window.PSMSapImport.code(item.ordem)));
   const result={added:[],existing:[],missing:[]};
   requested.forEach(ordem=>{
-    if(existingSet.has(ordem)){result.existing.push(ordem);return;}
-    const item=catalog.get(ordem);
+    const key=window.PSMSapImport.code(ordem);
+    if(existingSet.has(key)){result.existing.push(ordem);return;}
+    const item=catalog.get(key);
     if(!item){result.missing.push(ordem);return;}
     const order=systematicOrderFromCatalog(item);
-    result.added.push(order);existingSet.add(ordem);
+    result.added.push(order);existingSet.add(key);
   });
   if(result.added.length){
     state.orders.unshift(...result.added);
@@ -1140,14 +1392,21 @@ function processBulkSystematicOrders(){
 
 function exportExcel(){
   const rows=getFiltered().map(o=>({
-    Ordem:o.ordem,Descrição:o.descricao,Tipo:orderTypeValue(o),Área:o.area,Oficina:o.oficina,
+    Data:o.dataNota?formatIsoDateBR(o.dataNota):'',Ordem:o.ordem,Descrição:o.descricao,Tipo:orderTypeValue(o),Área:o.area,Oficina:o.oficina,
     Equipamento:o.equipamento,Grupo:o.grupo,Duração:num(o.duracao),'Mão de Obra':num(o.maoObra),
     HH:num(o.hh),Custo:num(o.custo),QPP:qppValue(o),Realizado:isDailyCompleted(o)?'Sim':'Não',
     Status:o.status||'',Observações:o.observacoes||'','Origem técnica':o.source
   }));
   const wb=XLSX.utils.book_new(),ws=XLSX.utils.json_to_sheet(rows);
-  ws['!cols']=[{wch:13},{wch:48},{wch:19},{wch:10},{wch:13},{wch:28},{wch:12},{wch:12},{wch:15},{wch:10},{wch:14},{wch:12},{wch:12},{wch:24},{wch:36},{wch:18}];
+  ws['!cols']=[{wch:13},{wch:13},{wch:48},{wch:19},{wch:10},{wch:13},{wch:28},{wch:12},{wch:12},{wch:15},{wch:10},{wch:14},{wch:12},{wch:12},{wch:24},{wch:36},{wch:18}];
   XLSX.utils.book_append_sheet(wb,ws,'ORDENS');
+  const materials=getFiltered().flatMap(order=>(order.materials||[]).map(item=>({
+    OS:order.ordem,Material:item.material,'Descr. Material':item.descricao,Situação:item.situacao,Depósito:item.situacao==='EM ESTOQUE'?(item.deposito||''):'',
+    'Qtd. Necessária':num(item.quantidade),'Valor Unit.':num(item.valorUnitario),'Valor Total':materialTotal(item)
+  })));
+  const materialSheet=XLSX.utils.json_to_sheet(materials,{header:['OS','Material','Descr. Material','Situação','Depósito','Qtd. Necessária','Valor Unit.','Valor Total']});
+  materialSheet['!cols']=[{wch:14},{wch:16},{wch:50},{wch:26},{wch:18},{wch:18},{wch:16},{wch:16}];
+  XLSX.utils.book_append_sheet(wb,materialSheet,'MATERIAIS');
   XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(state.capacity),'HH DISPONIVEL');
   XLSX.writeFile(wb,`PSM_Analytics_${new Date().toISOString().slice(0,10)}.xlsx`);
   log('Exportação','Base filtrada exportada para Excel com Tipo, Duração, Mão de Obra e status Realizado.');
@@ -1156,6 +1415,20 @@ function exportExcel(){
 function activityLaborValue(){return Math.max(0,Math.round(num($('#fMO').value)));}
 function normalizeActivityLabor(){const labor=activityLaborValue();$('#fMO').value=String(labor);calculateActivityHHPreview();}
 function calculateActivityHHPreview(){const hh=num($('#fDuracao').value)*activityLaborValue();$('#fHH').value=`${fmtNum.format(hh)} HH`;return hh;}
+function lookupPastedOrder(value){
+  const code=window.PSMSapImport.code(value);
+  if(!code)return {};
+  const matches=order=>window.PSMSapImport.code(order.ordem)===code;
+  const order=state.orders.find(matches)||state.systematicCatalog.find(matches);
+  if(!order)return {};
+  const fields={
+    fOrdem:order.ordem,fDataNota:order.dataNota,fDescricao:order.descricao,fArea:order.area,
+    fOficina:order.oficina,fEquipamento:order.equipamento,fQpp:qppValue(order),fTipoOrdem:orderTypeValue(order),
+    fDuracao:order.duracao,fMO:order.maoObra,fCusto:fmtMaterialBRL.format(num(order.custo)),
+    fGrupo:order.grupo,fCriticidade:order.criticidade,fPrioridade:order.prioridade,fStatus:order.status,fObs:order.observacoes
+  };
+  return Object.fromEntries(Object.entries(fields).filter(([,value])=>value!=null&&String(value).trim()!==''));
+}
 function enforceOfficeUppercase(event){const input=event.target;const start=input.selectionStart,end=input.selectionEnd;input.value=upper(input.value);if(start!==null)input.setSelectionRange(start,end);}
 function openDialog(order=null,defaults={}){
   $('#activityForm').reset();
@@ -1164,29 +1437,34 @@ function openDialog(order=null,defaults={}){
   $('#dialogTitle').textContent=order?'Editar atividade':'Nova atividade';
   const data=order||defaults,set=(id,v)=>$(id).value=v??'';
   if(data){
-    set('#fOrdem',data.ordem);set('#fDescricao',data.descricao);set('#fArea',data.area);set('#fOficina',upper(data.oficina));
+    set('#fDataNota',data.dataNota?formatIsoDateBR(data.dataNota):'-');set('#fOrdem',data.ordem);set('#fDescricao',data.descricao);set('#fArea',data.area);set('#fOficina',upper(data.oficina));
     set('#fEquipamento',data.equipamento);set('#fGrupo',data.grupo);set('#fCriticidade',data.criticidade);set('#fPrioridade',data.prioridade);
-    set('#fDuracao',data.duracao??0);set('#fMO',data.maoObra??1);set('#fCusto',data.custo??0);
+    set('#fDuracao',data.duracao??0);set('#fMO',data.maoObra??1);set('#fCusto',fmtMaterialBRL.format(num(data.custo)));
     set('#fQpp',data.qpp?qppValue(data):'Não');set('#fTipoOrdem',data.tipoOrdem?orderTypeValue(data):'NÃO SISTEMÁTICA');
     set('#fStatus',data.status||'Planejada');set('#fObs',data.observacoes);
   }
+  $('#fCusto').readOnly=false;
+  $('#fCusto').title='Custo da ordem, editável';
   calculateActivityHHPreview();$('#activityDialog').showModal();
 }
 function submitActivity(e){
   e.preventDefault();
   const id=$('#activityId').value,duracao=num($('#fDuracao').value),maoObra=activityLaborValue();
   const order={
-    id:id||uid(),ordem:normalize($('#fOrdem').value),descricao:normalize($('#fDescricao').value),
+    id:id||uid(),dataNota:normalizeNoteDate($('#fDataNota').value),ordem:normalize($('#fOrdem').value),descricao:normalize($('#fDescricao').value),
     area:normalize($('#fArea').value),oficina:upper($('#fOficina').value),equipamento:normalize($('#fEquipamento').value),
     grupo:normalize($('#fGrupo').value),criticidade:normalize($('#fCriticidade').value),prioridade:normalize($('#fPrioridade').value),
-    duracao,maoObra,hh:duracao*maoObra,custo:num($('#fCusto').value),qpp:$('#fQpp').value,
+    duracao,maoObra,hh:duracao*maoObra,custo:Math.max(0,currencyNumber($('#fCusto').value)),qpp:$('#fQpp').value,
     tipoOrdem:$('#fTipoOrdem').value,status:normalize($('#fStatus').value),observacoes:normalize($('#fObs').value),
     source:normalize($('#activitySource').value)||'manual'
   };
   if(id){
     const i=state.orders.findIndex(o=>o.id===id);
     const wasEligible=isDailyPlanOrder(state.orders[i]);
-    state.orders[i]={...state.orders[i],...order};
+    const previous=state.orders[i];
+    const updated={...previous,...order};
+    if(Math.abs(num(previous.custo)-order.custo)>=0.005)setOrderCost(updated,order.custo);
+    state.orders[i]=normalizeOrderRecord(updated);
     refreshDailyPlanningCycle(state.orders[i],wasEligible);
     log('Atividade editada',`OS ${order.ordem} atualizada manualmente.`);
   }else{
@@ -1199,12 +1477,69 @@ function submitActivity(e){
 
 function formatIsoDateBR(value){if(!value)return 'Sem data';const [y,m,d]=value.split('-');return `${d}/${m}/${y}`;}
 function boardWeekLabel(item){const first=item.days?.[0]?.date,last=item.days?.[4]?.date;return `Semana ${String(item.week).padStart(2,'0')} · ${formatIsoDateBR(first)} a ${formatIsoDateBR(last)}`;}
-function ensureQppBoard(){if(!Array.isArray(state.qppBoard)||!state.qppBoard.length)state.qppBoard=JSON.parse(JSON.stringify(QPP_BOARD_MODEL));}
-function automaticPlanningWeek(){
-  const today=new Date();today.setHours(12,0,0,0);const day=today.getDay()||7;
-  const nextMonday=new Date(today);nextMonday.setDate(today.getDate()+(8-day));
-  return Math.min(52,getISOWeek(nextMonday));
+function makePlanningYear(year){
+  const monday=new Date(Date.UTC(year,0,4));
+  monday.setUTCDate(monday.getUTCDate()-(monday.getUTCDay()||7)+1);
+  const count=weeksInPlanningYear(year);
+  return Array.from({length:count},(_,weekIndex)=>{
+    const template=year===2026?QPP_BOARD_MODEL[weekIndex]:null;
+    const days=Array.from({length:5},(_,dayIndex)=>{
+      const date=new Date(monday);date.setUTCDate(date.getUTCDate()+weekIndex*7+dayIndex);
+      const defaults={name:['Segunda-feira','Terça-feira','Quarta-feira','Quinta-feira','Sexta-feira'][dayIndex],admLabel:'ADM',admSchedule:'08:00 - 17:00',admActivity:'',sazonalLabel:'Sazonal',sazonalSchedule:dayIndex===4?'14:30 - 21:30':'14:30 - 22:30',sazonalActivity:'',safetyTheme:'',notes:''};
+      return {...defaults,...template?.days?.[dayIndex],date:date.toISOString().slice(0,10)};
+    });
+    return{year,week:weekIndex+1,hidden:template?.hidden===true,days};
+  });
 }
+function ensurePlanningYear(year){
+  if(!validPlanningYear(year))return;
+  const existing=new Set(state.qppBoard.filter(item=>item.year===year).map(item=>Number(item.week)));
+  if(existing.size<weeksInPlanningYear(year)){
+    state.qppBoard.push(...makePlanningYear(year).filter(item=>!existing.has(item.week)));
+    state.qppBoard.sort((a,b)=>a.year-b.year||a.week-b.week);
+  }
+}
+function ensureQppBoard(){
+  if(!Array.isArray(state.qppBoard))state.qppBoard=[];
+  const planning=nextPlanningWeek(),current=getISOWeekInfo(new Date());
+  state.qppYear=validPlanningYear(state.qppYear)||planning.year;
+  state.dailySelectedYear=validPlanningYear(state.dailySelectedYear)||planning.year;
+  [current.year,planning.year,state.qppYear,state.dailySelectedYear].forEach(ensurePlanningYear);
+}
+function restoreCalendarState(payload,followCalendar=false){
+  const supplied=Array.isArray(payload.qppBoard)?payload.qppBoard:[];
+  // Versões anteriores utilizavam exclusivamente o mapa de 2026. Datas editadas não alteram o ano da semana.
+  state.qppBoard=supplied.filter(item=>item&&Array.isArray(item.days)&&Number(item.week)>=1&&Number(item.week)<=53).map(item=>({...item,week:Number(item.week),year:validPlanningYear(item.year)||2026}));
+  const planning=nextPlanningWeek();
+  const hasNewYear=followCalendar&&Number(payload.qppReferenceYear||2026)!==planning.year;
+  const fallbackYear=state.qppBoard.length?state.qppBoard[0].year:planning.year;
+  state.qppYear=hasNewYear?planning.year:(validPlanningYear(payload.qppYear)||fallbackYear);
+  state.dailySelectedYear=hasNewYear?planning.year:(validPlanningYear(payload.dailySelectedYear)||fallbackYear);
+  if(hasNewYear)state.dailySelectedWeek=planning.week;
+  state.qppSelectedWeeks=hasNewYear?[]:normalizeQppWeekSelection(payload.qppSelectedWeeks);
+  state.qppCurrentWeek=hasNewYear?planning.week:Number(payload.qppCurrentWeek)||1;
+  if(state.qppCurrentWeek<1||state.qppCurrentWeek>weeksInPlanningYear(state.qppYear))state.qppCurrentWeek=1;
+  if(state.dailySelectedWeek<1||state.dailySelectedWeek>weeksInPlanningYear(state.dailySelectedYear))state.dailySelectedWeek=state.dailySelectedYear===planning.year?planning.week:1;
+  state.qppShowHidden=payload.qppShowHidden===true;
+  state.dailyObservations=normalizeDailyObservations(payload.dailyObservations);
+  state.dailyOrderArchive=normalizeDailyOrderArchive(payload.dailyOrderArchive);
+  const archivedYears=Object.keys(state.dailyOrderArchive).map(key=>Number(key.slice(0,4)));
+  archivedYears.forEach(ensurePlanningYear);
+  ensureQppBoard();
+}
+function planningWeeks(year){ensurePlanningYear(year);return state.qppBoard.filter(week=>week.year===year);}
+function renderPlanningYearSelect(select,selected){
+  if(!select)return;
+  const current=getISOWeekInfo(new Date()).year;
+  const availableYears=new Set([...state.qppBoard.map(week=>week.year),current-1,current,current+1,selected]);
+  for(const year of [...availableYears]){
+    if(validPlanningYear(year-1))availableYears.add(year-1);
+    if(validPlanningYear(year+1))availableYears.add(year+1);
+  }
+  select.innerHTML=[...availableYears].sort((a,b)=>b-a).map(year=>`<option value="${year}">${year}</option>`).join('');
+  select.value=String(selected);
+}
+function automaticPlanningWeek(){return nextPlanningWeek().week;}
 function folded(value){return upper(value).normalize('NFD').replace(/[\u0300-\u036f]/g,'');}
 function dayMapAreas(day){
   const raw=[day.admActivity,day.sazonalActivity].map(normalize).filter(Boolean);
@@ -1238,8 +1573,9 @@ function dailyArchiveSnapshot(order,week,date,existing=null){
     duracao:num(order?.duracao),maoObra:num(order?.maoObra),hh:num(order?.hh),custo:num(order?.custo),
     qpp:qppValue(order),tipoOrdem:orderTypeValue(order),realizado:completed,
     completionDate:completed?(normalize(order?.completionDate)||normalize(existing?.completionDate)):'',
+    dailyCompletionDisplayDate:completed&&normalize(order?.completionDate)===normalize(existing?.completionDate)?normalize(existing?.dailyCompletionDisplayDate):'',
     source:normalize(order?.source)||normalize(existing?.source)||'programacao',
-    dailyArchived:true,dailyArchiveWeek:Number(week),dailyArchiveDate:date,
+    dailyArchived:true,dailyArchiveYear:week.year,dailyArchiveWeek:Number(week.week),dailyArchiveDate:date,
     dailyArchiveKey:dailyArchiveOrderKey(order)||dailyArchiveOrderKey(existing),
     dailyPlanningCycleId:normalize(order?.dailyPlanningCycleId)||normalize(existing?.dailyPlanningCycleId),
     dailySourceId:normalize(order?.id)||normalize(existing?.dailySourceId),
@@ -1259,9 +1595,10 @@ function dailyArchiveWeekForKey(archiveKey){
   return'';
 }
 function captureDailyWeekOrders(week,eligible){
-  const weekKey=String(Number(week.week));
+  const weekKey=planningWeekKey(week.year,week.week);
   const stored=state.dailyOrderArchive[weekKey]&&typeof state.dailyOrderArchive[weekKey]==='object'?state.dailyOrderArchive[weekKey]:{};
   const nextDays={...stored};
+  if(week.year<getISOWeekInfo(new Date()).year)return nextDays;
   let changed=false;
   week.days.forEach(day=>{
     const date=normalize(day.date);if(!date)return;
@@ -1277,7 +1614,7 @@ function captureDailyWeekOrders(week,eligible){
         const index=byKey.get(key),previous=index===undefined?null:next[index];
         const lockedWeek=dailyArchiveWeekForKey(key);
         if(!previous&&lockedWeek&&lockedWeek!==weekKey)return;
-        const snapshot=dailyArchiveSnapshot(order,week.week,date,previous);
+        const snapshot=dailyArchiveSnapshot(order,week,date,previous);
         if(!previous){byKey.set(key,next.length);next.push(snapshot);changed=true;}
         else if(JSON.stringify(previous)!==JSON.stringify(snapshot)){next[index]=snapshot;changed=true;}
       });
@@ -1289,29 +1626,29 @@ function captureDailyWeekOrders(week,eligible){
 function captureSelectedDailyWeekOrders(){
   ensureQppBoard();
   const selected=Number(state.dailySelectedWeek)||automaticPlanningWeek();
-  const week=state.qppBoard.find(item=>Number(item.week)===selected);
+  const week=state.qppBoard.find(item=>item.year===state.dailySelectedYear&&Number(item.week)===selected);
   if(week)captureDailyWeekOrders(week,state.orders.filter(isDailyPlanOrder));
 }
 function updateDailyArchivedCompletion(week,archiveKey,completed,completionDate){
-  const days=state.dailyOrderArchive[String(Number(week))];if(!days||!archiveKey)return false;
+  const days=state.dailyOrderArchive[planningWeekKey(state.dailySelectedYear,Number(week))];if(!days||!archiveKey)return false;
   let changed=false;
   Object.values(days).forEach(orders=>orders.forEach(order=>{
     if(dailyArchiveOrderKey(order)!==archiveKey)return;
-    order.realizado=Boolean(completed);order.completionDate=completed?completionDate:'';changed=true;
+    order.realizado=Boolean(completed);order.completionDate=completed?completionDate:'';order.dailyCompletionDisplayDate='';changed=true;
   }));
   return changed;
 }
 function findDailyArchivedOrder(week,archiveKey){
-  const days=state.dailyOrderArchive[String(Number(week))]||{};
+  const days=state.dailyOrderArchive[planningWeekKey(state.dailySelectedYear,Number(week))]||{};
   for(const orders of Object.values(days)){const found=orders.find(order=>dailyArchiveOrderKey(order)===archiveKey);if(found)return found;}
   return null;
 }
 function dailyArchivedCount(week){
-  const days=state.dailyOrderArchive[String(Number(week))]||{};
+  const days=state.dailyOrderArchive[planningWeekKey(state.dailySelectedYear,Number(week))]||{};
   return Object.values(days).reduce((total,orders)=>total+(Array.isArray(orders)?orders.length:0),0);
 }
 function dailyOrdersForDay(day,archivedOrders=[],promanActivities=[]){
-  const belongsToDay=order=>!isDailyCompleted(order)||normalize(order.completionDate)===normalize(day.date);
+  const belongsToDay=order=>!isDailyCompleted(order)||normalize(order.dailyCompletionDisplayDate||order.completionDate)===normalize(day.date);
   const psmOrders=archivedOrders.filter(belongsToDay);
   const promanOrders=promanActivities.filter(belongsToDay);
   return [...psmOrders,...promanOrders];
@@ -1358,7 +1695,7 @@ function dailyEquipmentAbbreviation(value){
   return parts.length>3?normalize(parts.slice(3).join('-')):equipment;
 }
 function dailyObservationKey(order,day){
-  return `${Number(state.dailySelectedWeek)||0}:${normalize(day?.date)||'sem-data'}:${order.id}`;
+  return `${planningWeekKey(state.dailySelectedYear,Number(state.dailySelectedWeek)||0)}:${normalize(day?.date)||'sem-data'}:${order.id}`;
 }
 function dailyOrderCard(order,day){
   const labor=dailyLaborValue(order);
@@ -1428,19 +1765,22 @@ async function toggleDailyTvMode(){
 }
 function renderDailyPlan(){
   ensureQppBoard();const select=$('#dailyWeekFilter'),daySelect=$('#dailyDayFilter'),grid=$('#dailyPlanGrid');if(!select||!daySelect||!grid)return;
+  renderPlanningYearSelect($('#dailyYearFilter'),state.dailySelectedYear);
+  const yearWeeks=planningWeeks(state.dailySelectedYear),planning=nextPlanningWeek();
   const previous=Number(state.dailySelectedWeek)||Number(select.value)||automaticPlanningWeek();
-  select.innerHTML=state.qppBoard.map(week=>`<option value="${week.week}">${boardWeekLabel(week)}</option>`).join('');
-  select.value=String(state.qppBoard.some(w=>Number(w.week)===previous)?previous:automaticPlanningWeek());
+  select.innerHTML=yearWeeks.map(week=>`<option value="${week.week}">${boardWeekLabel(week)}</option>`).join('');
+  select.value=String(yearWeeks.some(w=>Number(w.week)===previous)?previous:state.dailySelectedYear===planning.year?planning.week:1);
   state.dailySelectedWeek=Number(select.value);
   daySelect.value=state.dailySelectedDay;
-  const week=state.qppBoard.find(w=>Number(w.week)===Number(select.value));
+  const week=yearWeeks.find(w=>Number(w.week)===Number(select.value));
   if(!week){grid.innerHTML='<p>Semana não encontrada.</p>';return;}
   const eligible=state.orders.filter(isDailyPlanOrder);
   const archivedWeekOrders=captureDailyWeekOrders(week,eligible);
   const indexedDays=week.days.map((day,index)=>({day,index}));
   const weekDates=indexedDays.map(item=>normalize(item.day.date)).filter(Boolean);
   const promanActivities=window.PSMProMan?.getDailyActivities?.({startDate:weekDates[0]||'',endDate:weekDates[weekDates.length-1]||''})||[];
-  const ordersByDay=new Map(indexedDays.map(({day})=>[day.date,dailyOrdersForDay(day,archivedWeekOrders[day.date]||[],promanActivities)]));
+  const visibleProman=week.year<getISOWeekInfo(new Date()).year?promanActivities.filter(order=>isDailyCompleted(order)||normalize(order.date)<=weekDates[weekDates.length-1]):promanActivities;
+  const ordersByDay=new Map(indexedDays.map(({day})=>[day.date,dailyOrdersForDay(day,archivedWeekOrders[day.date]||[],visibleProman)]));
   const clearButton=$('#btnClearDailyArchive');
   if(clearButton){const archivedTotal=dailyArchivedCount(week.week);clearButton.textContent=`LIMPAR FIXADOS${archivedTotal?` (${archivedTotal})`:''}`;clearButton.disabled=!archivedTotal;}
   const visibleDays=state.dailySelectedDay===''?indexedDays:indexedDays.filter(item=>String(item.index)===state.dailySelectedDay);
@@ -1464,12 +1804,13 @@ function renderDailyPlan(){
 }
 function normalizeQppWeekSelection(values){
   if(!Array.isArray(values))return[];
-  return[...new Set(values.map(Number).filter(week=>Number.isInteger(week)&&week>=1&&week<=52))].sort((a,b)=>a-b);
+  const maximum=weeksInPlanningYear(state.qppYear||nextPlanningWeek().year);
+  return[...new Set(values.map(Number).filter(week=>Number.isInteger(week)&&week>=1&&week<=maximum))].sort((a,b)=>a-b);
 }
 function updateQppWeekFilterLabel(){
   const button=$('#qppWeekFilterButton');if(!button)return;
   const selected=state.qppSelectedWeeks;
-  const singleWeek=selected.length===1?state.qppBoard.find(w=>w.week===selected[0]):null;
+  const singleWeek=selected.length===1?planningWeeks(state.qppYear).find(w=>w.week===selected[0]):null;
   button.textContent=!selected.length?'Todas as semanas':singleWeek?boardWeekLabel(singleWeek):`${selected.length} semanas selecionadas`;
   button.title=!selected.length?'Todas as semanas':selected.map(week=>`Semana ${String(week).padStart(2,'0')}`).join(', ');
 }
@@ -1477,10 +1818,10 @@ function renderQppWeekFilter(){
   const options=$('#qppWeekOptions'),all=$('#qppWeekAll');if(!options||!all)return;
   state.qppSelectedWeeks=normalizeQppWeekSelection(state.qppSelectedWeeks);
   all.checked=!state.qppSelectedWeeks.length;
-  options.innerHTML=state.qppBoard.map(week=>`<label class="qpp-week-option"><input type="checkbox" value="${week.week}" ${state.qppSelectedWeeks.includes(week.week)?'checked':''}> <span>${escapeHtml(boardWeekLabel(week))}${week.hidden?' · oculta':''}</span></label>`).join('');
+  options.innerHTML=planningWeeks(state.qppYear).map(week=>`<label class="qpp-week-option"><input type="checkbox" value="${week.week}" ${state.qppSelectedWeeks.includes(week.week)?'checked':''}> <span>${escapeHtml(boardWeekLabel(week))}${week.hidden?' · oculta':''}</span></label>`).join('');
   updateQppWeekFilterLabel();
 }
-function visibleQppWeeks(){const selected=state.qppSelectedWeeks;return state.qppBoard.filter(w=>(!selected.length||selected.includes(Number(w.week)))&&(state.qppShowHidden||!w.hidden));}
+function visibleQppWeeks(){const selected=state.qppSelectedWeeks;return planningWeeks(state.qppYear).filter(w=>(!selected.length||selected.includes(Number(w.week)))&&(state.qppShowHidden||!w.hidden));}
 function formatBoardDate(value){if(!value)return '';const [y,m,d]=value.split('-');const months=['jan','fev','mar','abr','mai','jun','jul','ago','set','out','nov','dez'];return `${d}/${months[Number(m)-1]||m}`;}
 function qppField(label,key,value,type='text',extra=''){const escaped=escapeHtml(value);if(type==='date')return `<label class="qpp-edit-field qpp-date-field ${extra}"><span>${label}</span><input type="date" data-qpp-field="${key}" value="${escaped}"><b>${formatBoardDate(value)}</b></label>`;return `<label class="qpp-edit-field ${extra}"><span>${label}</span><textarea rows="2" data-qpp-field="${key}">${escaped}</textarea></label>`;}
 function qppTextarea(key,value,className=''){
@@ -1489,11 +1830,11 @@ function qppTextarea(key,value,className=''){
 function qppDateInput(key,value){
   return `<label class="qpp-date-cell"><input type="date" data-qpp-field="${key}" value="${escapeHtml(value)}"><b>${formatBoardDate(value)}</b></label>`;
 }
-function renderQppBoard(){ensureQppBoard();const scroller=$('#qppBoardScroller');if(!scroller)return;renderQppWeekFilter();const rows=visibleQppWeeks();scroller.classList.toggle('multi-week-mode',state.qppSelectedWeeks.length>1);$('#qppBoardSummary').textContent=`${rows.length} semana(s) visível(is) · ${state.qppBoard.filter(w=>w.hidden).length} oculta(s) · ${isViewerMode()?'modo visualização':'salvamento automático'}`;
-  scroller.innerHTML=rows.map(week=>`<section class="qpp-week qpp-sheet qpp-font-large" data-week="${week.week}">
+function renderQppBoard(){ensureQppBoard();const scroller=$('#qppBoardScroller');if(!scroller)return;renderPlanningYearSelect($('#qppYearFilter'),state.qppYear);renderQppWeekFilter();const rows=visibleQppWeeks(),yearWeeks=planningWeeks(state.qppYear);scroller.classList.toggle('multi-week-mode',state.qppSelectedWeeks.length>1);$('#qppBoardSummary').textContent=`${state.qppYear} · ${yearWeeks.length} semanas · ${rows.length} visível(is) · ${yearWeeks.filter(w=>w.hidden).length} oculta(s) · ${isViewerMode()?'modo visualização':'salvamento automático'}`;
+  scroller.innerHTML=rows.map(week=>`<section class="qpp-week qpp-sheet qpp-font-large" data-week="${week.week}" data-year="${week.year}">
     <header class="qpp-sheet-banner"><img class="qpp-logo" src="assets/logo-votorantim-cimentos.png" alt="Votorantim Cimentos"><h3>Quadro de Programação Semanal</h3><button type="button" class="qpp-hide-inline" data-hide-week="${week.week}">${week.hidden?'Reexibir':'Ocultar'}</button></header>
     <div class="qpp-green-line"></div>
-    <div class="qpp-map-label"><strong>MAPA</strong><span>52</span></div>
+    <div class="qpp-map-label"><strong>MAPA ${week.year}</strong><span>${weeksInPlanningYear(week.year)}</span></div>
     <div class="qpp-board-grid">
       <aside class="qpp-week-number"><span>${String(week.week).padStart(2,'0')}</span></aside>
       ${week.days.map((day,dayIndex)=>`<article class="qpp-day qpp-standard-day" data-day="${dayIndex}">
@@ -1510,8 +1851,47 @@ function renderQppBoard(){ensureQppBoard();const scroller=$('#qppBoardScroller')
   enforceViewerControls(scroller);
 }
 let qppSaveTimer;
-function updateQppBoardField(target){if(isViewerMode())return;const weekEl=target.closest('.qpp-week'),dayEl=target.closest('.qpp-day');if(!weekEl||!dayEl)return;const week=state.qppBoard.find(w=>String(w.week)===weekEl.dataset.week);const day=week?.days?.[Number(dayEl.dataset.day)];if(!day)return;day[target.dataset.qppField]=target.value;clearTimeout(qppSaveTimer);qppSaveTimer=setTimeout(()=>{save();$('#saveStatus')?.classList.add('saved-pulse');setTimeout(()=>$('#saveStatus')?.classList.remove('saved-pulse'),500);},350);}
-function setQppWeekHidden(weekNumber,hidden){if(isViewerMode())return;const week=state.qppBoard.find(w=>String(w.week)===String(weekNumber));if(!week)return;week.hidden=hidden;save();renderQppBoard();toast(hidden?`Semana ${week.week} ocultada`:`Semana ${week.week} reexibida`);}
+function remapDailyPlanningDates(week,mapping){
+  if(!Object.keys(mapping).length)return;
+  const key=planningWeekKey(week.year,week.week),days=state.dailyOrderArchive[key];
+  if(days){
+    const nextDays={};
+    for(const [from,orders] of Object.entries(days)){
+      const to=mapping[from]||from;
+      const previous=nextDays[to]||[];
+      const seen=new Set(previous.map(dailyArchiveOrderKey));
+      nextDays[to]=[...previous,...orders.filter(order=>!seen.has(dailyArchiveOrderKey(order))).map(order=>({...order,dailyArchiveDate:to,dailyCompletionDisplayDate:isDailyCompleted(order)&&(order.dailyCompletionDisplayDate||order.completionDate)===from&&to!==from?to:order.dailyCompletionDisplayDate}))];
+    }
+    state.dailyOrderArchive[key]=nextDays;
+  }
+  const updated={};
+  for(const [observation,text] of Object.entries(state.dailyObservations)){
+    const from=Object.keys(mapping).find(date=>observation.startsWith(`${key}:${date}:`));
+    const originalPrefix=`${key}:${from}:`;
+    const next=from?`${key}:${mapping[from]}:${observation.slice(originalPrefix.length)}`:observation;
+    const existing=updated[next];
+    updated[next]=existing&&existing!==text?`${existing}\n${text}`:text;
+  }
+  state.dailyObservations=updated;
+}
+function updateQppBoardField(target){
+  if(isViewerMode())return;
+  const weekEl=target.closest('.qpp-week'),dayEl=target.closest('.qpp-day');if(!weekEl||!dayEl)return;
+  const week=planningWeeks(Number(weekEl.dataset.year)).find(w=>String(w.week)===weekEl.dataset.week);
+  const day=week?.days?.[Number(dayEl.dataset.day)];if(!day)return;
+  if(target.dataset.qppField==='date'){
+    const date=target.value;
+    if(!date||week.days.some(other=>other!==day&&other.date===date)){
+      target.value=day.date;toast('Informe uma data válida e diferente dos outros dias da semana.');return;
+    }
+    if(day.date!==date)remapDailyPlanningDates(week,{[day.date]:date});
+    day.date=date;
+    const label=target.nextElementSibling;if(label)label.textContent=formatBoardDate(date);
+    renderQppWeekFilter();
+  }else day[target.dataset.qppField]=target.value;
+  clearTimeout(qppSaveTimer);qppSaveTimer=setTimeout(()=>{qppSaveTimer=0;save();$('#saveStatus')?.classList.add('saved-pulse');setTimeout(()=>$('#saveStatus')?.classList.remove('saved-pulse'),500);},350);
+}
+function setQppWeekHidden(weekNumber,hidden){if(isViewerMode())return;const week=planningWeeks(state.qppYear).find(w=>String(w.week)===String(weekNumber));if(!week)return;week.hidden=hidden;save();renderQppBoard();toast(hidden?`Semana ${week.week} ocultada`:`Semana ${week.week} reexibida`);}
 function currentVisibleQppWeek(){const scroller=$('#qppBoardScroller');const weeks=[...scroller.querySelectorAll('.qpp-week')];if(!weeks.length)return null;const center=scroller.classList.contains('multi-week-mode')?window.innerHeight/2:scroller.getBoundingClientRect().top+scroller.clientHeight/2;return weeks.reduce((best,el)=>Math.abs((el.getBoundingClientRect().top+el.getBoundingClientRect().height/2)-center)<Math.abs((best.getBoundingClientRect().top+best.getBoundingClientRect().height/2)-center)?el:best,weeks[0]);}
 function wireQppBoard(){
   const scroller=$('#qppBoardScroller'),filterButton=$('#qppWeekFilterButton'),filterMenu=$('#qppWeekFilterMenu'),weekOptions=$('#qppWeekOptions');
@@ -1519,7 +1899,10 @@ function wireQppBoard(){
   const closeWeekMenu=()=>{if(filterMenu)filterMenu.hidden=true;if(filterButton)filterButton.setAttribute('aria-expanded','false');};
   const goWeek=step=>{
     let current=state.qppSelectedWeeks.length===1?state.qppSelectedWeeks[0]:(state.qppCurrentWeek||1);
-    current=Math.min(52,Math.max(1,current+step));
+    current+=step;
+    if(current>weeksInPlanningYear(state.qppYear)&&validPlanningYear(state.qppYear+1)){state.qppYear++;current=1;}
+    else if(current<1&&validPlanningYear(state.qppYear-1)){state.qppYear--;current=weeksInPlanningYear(state.qppYear);}
+    current=Math.max(1,Math.min(weeksInPlanningYear(state.qppYear),current));
     state.qppSelectedWeeks=[current];
     state.qppCurrentWeek=current;
     save();renderQppBoard();
@@ -1527,6 +1910,12 @@ function wireQppBoard(){
   $('#btnPrevQppWeek').onclick=()=>goWeek(-1);
   $('#btnNextQppWeek').onclick=()=>goWeek(1);
   $('#btnPrintQpp').onclick=()=>printDocument('qpp');
+  $('#qppYearFilter').onchange=event=>{
+    state.qppYear=validPlanningYear(event.target.value)||nextPlanningWeek().year;
+    state.qppSelectedWeeks=[];
+    state.qppCurrentWeek=state.qppYear===nextPlanningWeek().year?nextPlanningWeek().week:1;
+    ensurePlanningYear(state.qppYear);save();renderQppBoard();
+  };
   filterButton.onclick=event=>{event.stopPropagation();filterMenu.hidden=!filterMenu.hidden;filterButton.setAttribute('aria-expanded',String(!filterMenu.hidden));};
   filterMenu.onclick=event=>event.stopPropagation();
   $('#qppWeekAll').onchange=event=>{if(!event.target.checked)return;state.qppSelectedWeeks=[];save();renderQppBoard();};
@@ -1539,9 +1928,18 @@ function wireQppBoard(){
   document.addEventListener('click',closeWeekMenu);
   $('#btnShowHiddenWeeks').onclick=()=>{state.qppShowHidden=!state.qppShowHidden;$('#btnShowHiddenWeeks').textContent=state.qppShowHidden?'Ocultar semanas marcadas':'Mostrar ocultas';save();renderQppBoard();};
   $('#btnHideQppWeek').onclick=()=>{const el=currentVisibleQppWeek();if(!el){toast('Nenhuma semana visível');return;}setQppWeekHidden(el.dataset.week,true);};
-  $('#btnResetQppBoard').onclick=()=>{if(confirm('Restaurar o modelo original das 52 semanas? Todas as edições do QUADRO QPP serão perdidas.')){state.qppBoard=JSON.parse(JSON.stringify(QPP_BOARD_MODEL));state.qppBoardFilter='all';state.qppSelectedWeeks=[];state.qppShowHidden=false;save();renderQppBoard();log('QUADRO QPP restaurado','O mapa de 52 semanas voltou ao modelo original.');}};
-  scroller.addEventListener('input',event=>{if(event.target.dataset.qppField)updateQppBoardField(event.target);});
-  scroller.addEventListener('click',event=>{if(event.target.dataset.hideWeek!==undefined){const week=state.qppBoard.find(item=>String(item.week)===String(event.target.dataset.hideWeek));setQppWeekHidden(event.target.dataset.hideWeek,!week.hidden);}});
+  $('#btnResetQppBoard').onclick=()=>{if(isViewerMode())return;const year=state.qppYear;if(confirm(`Restaurar o modelo de ${year}? As edições do quadro desse ano serão substituídas.`)){
+    const oldWeeks=planningWeeks(year),replacement=makePlanningYear(year);
+    replacement.forEach(week=>{
+      const old=oldWeeks.find(item=>item.week===week.week);
+      const pairs=week.days.map((day,index)=>[old?.days?.[index]?.date,day.date]).filter(([from,to])=>from&&from!==to);
+      remapDailyPlanningDates(week,Object.fromEntries(pairs));
+    });
+    state.qppBoard=state.qppBoard.filter(item=>item.year!==year).concat(replacement);state.qppBoardFilter='all';state.qppSelectedWeeks=[];state.qppShowHidden=false;save();renderQppBoard();log('QUADRO QPP restaurado',`Mapa de ${year} restaurado.`);
+  }};
+  scroller.addEventListener('input',event=>{if(event.target.dataset.qppField&&event.target.dataset.qppField!=='date')updateQppBoardField(event.target);});
+  scroller.addEventListener('change',event=>{if(event.target.dataset.qppField==='date')updateQppBoardField(event.target);});
+  scroller.addEventListener('click',event=>{if(event.target.dataset.hideWeek!==undefined){const week=planningWeeks(state.qppYear).find(item=>String(item.week)===String(event.target.dataset.hideWeek));if(week)setQppWeekHidden(event.target.dataset.hideWeek,!week.hidden);}});
   scroller.addEventListener('scroll',()=>{const el=currentVisibleQppWeek();if(el)state.qppCurrentWeek=Number(el.dataset.week);},{passive:true});
 }
 
@@ -1600,7 +1998,7 @@ function meetingActionsContent(key,m){if(key.startsWith('proman'))return`<sectio
 function renderMeeting(key){ensureMeetings();const m=state.meetings[key],target=$(MEETING_TARGETS[key]);if(!target)return;target.innerHTML=`<div class="meeting-sheet" data-meeting="${key}"><header class="meeting-header"><img class="meeting-brand-logo" src="assets/logo-votorantim-cimentos.png" alt="Votorantim Cimentos"><textarea class="meeting-title-input" data-meeting-field="title" rows="2" aria-label="Título da ata">${escapeHtml(m.title)}</textarea><button type="button" class="meeting-print" data-print-meeting="${key}">🖨 Imprimir</button></header><div class="meeting-meta"><label><strong>Regional:</strong><input data-meeting-field="regional" value="${escapeHtml(m.regional)}"></label><label class="meeting-date"><strong>Data de realização:</strong><input type="date" data-meeting-field="date" value="${escapeHtml(m.date)}"></label><label><strong>Responsável:</strong><input data-meeting-field="responsible" value="${escapeHtml(m.responsible)}"></label></div><div class="meeting-participants-grid">${meetingParticipantsTable(key,'mandatory','Percentual de Participação - Obrigatório')}${meetingParticipantsTable(key,'recommended','Percentual de Participação - Recomendado')}</div><section class="meeting-section"><h3>DESENVOLVIMENTO</h3><textarea class="meeting-development" data-meeting-field="development">${escapeHtml(m.development)}</textarea></section>${meetingActionsContent(key,m)}</div>`;target.querySelectorAll('select[data-meeting-table]').forEach(el=>{el.value=m[el.dataset.meetingTable][Number(el.dataset.index)][el.dataset.field]||'';});}
 function renderMeetings(){ensureMeetings();Object.keys(MEETING_TARGETS).forEach(renderMeeting);}
 let meetingSaveTimer;
-function updateMeetingField(target){if(isViewerMode())return;const sheet=target.closest('.meeting-sheet');if(!sheet)return;const key=sheet.dataset.meeting,m=state.meetings[key];if(!m)return;if(target.dataset.meetingField==='participant-name'||target.dataset.meetingField==='participant-status'){const item=m[target.dataset.type][Number(target.dataset.index)];if(target.dataset.meetingField==='participant-name')item.name=target.value;else item.status=target.value;renderMeeting(key);}else if(target.dataset.meetingTable){m[target.dataset.meetingTable][Number(target.dataset.index)][target.dataset.field]=target.value;if(target.dataset.field==='status')renderMeeting(key);}else if(target.dataset.meetingField){m[target.dataset.meetingField]=target.value;}clearTimeout(meetingSaveTimer);meetingSaveTimer=setTimeout(save,250);}
+function updateMeetingField(target){if(isViewerMode())return;const sheet=target.closest('.meeting-sheet');if(!sheet)return;const key=sheet.dataset.meeting,m=state.meetings[key];if(!m)return;if(target.dataset.meetingField==='participant-name'||target.dataset.meetingField==='participant-status'){const item=m[target.dataset.type][Number(target.dataset.index)];if(target.dataset.meetingField==='participant-name')item.name=target.value;else item.status=target.value;renderMeeting(key);}else if(target.dataset.meetingTable){m[target.dataset.meetingTable][Number(target.dataset.index)][target.dataset.field]=target.value;if(target.dataset.field==='status')renderMeeting(key);}else if(target.dataset.meetingField){m[target.dataset.meetingField]=target.value;}clearTimeout(meetingSaveTimer);meetingSaveTimer=setTimeout(()=>{meetingSaveTimer=0;save();},250);}
 function printDocument(kind){
   document.activeElement?.blur?.();
   document.querySelectorAll('.meeting-title-input').forEach(field=>{field.scrollTop=0;field.scrollLeft=0;});
@@ -1624,11 +2022,12 @@ async function emailCompleteReport(){
   if(!window.PSMReport?.shareByEmail){toast('O módulo de relatório não foi carregado.');return;}
   const originalFilters=cloneFilterState(state.filters);
   const wasLight=document.documentElement.classList.contains('light');
+  const reportWeek=getPlanningWeekData();
   const selectedWeeks=state.qppSelectedWeeks.length
     ?[...state.qppSelectedWeeks]
-    :[state.activeView==='quadro'?Number(currentVisibleQppWeek()?.dataset.week)||automaticPlanningWeek():automaticPlanningWeek()];
-  const primaryWeek=selectedWeeks[0]||automaticPlanningWeek();
-  const period=`${$('#planningWeek')?.textContent||''} | ${$('#planningPeriod')?.textContent||''}`;
+    :[reportWeek.week];
+  const primaryWeek=selectedWeeks[0]||reportWeek.week;
+  const period=`Semana ${String(primaryWeek).padStart(2,'0')} · ${reportWeek.year} | ${formatIsoDateBR(reportWeek.startDate)} a ${formatIsoDateBR(reportWeek.endDate)}`;
   let result;
   button.disabled=true;
   button.classList.add('is-busy');
@@ -1732,6 +2131,11 @@ function wireRequestedImprovements(){
     saveDailyPreferences();
     renderDailyPlan();
   });
+  $('#dailyYearFilter')?.addEventListener('change',event=>{
+    state.dailySelectedYear=validPlanningYear(event.target.value)||nextPlanningWeek().year;
+    state.dailySelectedWeek=state.dailySelectedYear===nextPlanningWeek().year?nextPlanningWeek().week:1;
+    ensurePlanningYear(state.dailySelectedYear);saveDailyPreferences();save();renderDailyPlan();
+  });
   $('#dailyDayFilter')?.addEventListener('change',event=>{
     state.dailySelectedDay=event.target.value;
     saveDailyPreferences();
@@ -1740,9 +2144,10 @@ function wireRequestedImprovements(){
   $('#btnClearDailyArchive')?.addEventListener('click',()=>{
     const week=Number(state.dailySelectedWeek)||automaticPlanningWeek(),total=dailyArchivedCount(week);
     if(!total){toast('Não há atividades fixadas nesta semana');return;}
-    if(!confirm(`Limpar ${total} atividade(s) fixada(s) da semana ${String(week).padStart(2,'0')}? As ordens que ainda estiverem no backlog continuarão aparecendo normalmente.`))return;
-    delete state.dailyOrderArchive[String(week)];
-    state.dailyObservations=Object.fromEntries(Object.entries(state.dailyObservations).filter(([key])=>!key.startsWith(`${week}:`)));
+    if(!confirm(`Limpar ${total} atividade(s) fixada(s) da semana ${String(week).padStart(2,'0')} de ${state.dailySelectedYear}? As ordens que ainda estiverem no backlog continuarão aparecendo normalmente.`))return;
+    const key=planningWeekKey(state.dailySelectedYear,week);
+    delete state.dailyOrderArchive[key];
+    state.dailyObservations=Object.fromEntries(Object.entries(state.dailyObservations).filter(([observation])=>!observation.startsWith(`${key}:`)));
     clearTimeout(dailyArchiveSaveTimer);dailyArchiveSaveTimer=0;
     save();renderDailyPlan();toast('Atividades fixadas da semana removidas');
   });
@@ -1836,7 +2241,7 @@ function wireRequestedImprovements(){
       }
       const archiveKey=event.target.dataset.dailyArchiveKey||'';
       const sourceId=event.target.dataset.dailySourceId||checkinId;
-      const order=state.orders.find(item=>item.id===sourceId)||state.orders.find(item=>item.id===checkinId);
+      const order=state.orders.find(item=>(item.id===sourceId||item.id===checkinId)&&(!archiveKey||dailyArchiveOrderKey(item)===archiveKey));
       const archived=findDailyArchivedOrder(state.dailySelectedWeek,archiveKey);
       if(!order&&!archived){event.target.checked=!event.target.checked;toast('Não foi possível localizar esta atividade na Programação diária.');renderDailyPlan();return;}
       const completed=Boolean(event.target.checked),completionDate=completed?(event.target.dataset.dailyDay||new Date().toISOString().slice(0,10)):'';
@@ -1883,23 +2288,6 @@ function wireRequestedImprovements(){
 }
 
 function wire(){
-  $('#btnSyncNow')?.addEventListener('click',async event=>{
-    const button=event.currentTarget;
-    const original=button.textContent;
-    button.disabled=true;
-    button.textContent='Atualizando…';
-    try{
-      const result=await window.PSMServerSync?.refresh?.();
-      if(!result)throw new Error('Sincronização indisponível.');
-      toast(`Dados atualizados · revisão ${result.revision}`);
-    }catch(error){
-      console.error(error);
-      toast('Não foi possível atualizar. Verifique a conexão do celular.');
-    }finally{
-      button.disabled=false;
-      button.textContent=original;
-    }
-  });
   document.querySelectorAll('[data-sort]').forEach(button=>button.addEventListener('click',()=>setSort(button.dataset.sort)));
   document.querySelectorAll('[data-view]').forEach(b=>b.addEventListener('click',()=>{
     if(!isViewAllowedInCurrentMode(b.dataset.view))return;
@@ -1907,25 +2295,39 @@ function wire(){
     document.querySelectorAll('.view').forEach(v=>v.classList.remove('active'));$(`#${b.dataset.view}View`).classList.add('active');
     document.body.dataset.activeView=b.dataset.view;
   }));
-  $('#fileInput').addEventListener('change',e=>{const file=e.target.files[0];if(file)importWorkbook(file).catch(err=>{console.error(err);toast(err.message);});e.target.value='';});
-  $('#systematicFileInput').addEventListener('change',e=>{const file=e.target.files[0];if(file)importSystematicWorkbook(file).catch(err=>{console.error(err);toast(err.message);});e.target.value='';});
+  renderSapImportSlots();
+  $('#fileInput').addEventListener('change',e=>{const files=Array.from(e.target.files);e.target.value='';importSapFiles(files,'complementares');});
+  $('#systematicFileInput').addEventListener('change',e=>{const files=Array.from(e.target.files);e.target.value='';importSapFiles(files,'systematic');});
+  $('#importacoesView').addEventListener('change',e=>{
+    const key=e.target.dataset.sapSource;
+    if(!key)return;
+    const files=Array.from(e.target.files);
+    e.target.value='';
+    importSapFiles(files,window.PSMSapImport.groups.systematic.includes(key)?'systematic':'complementares',key);
+  });
   $('#btnClearSystematics').onclick=()=>{
     const total=state.systematicCatalog.length;
     const backlogTotal=state.orders.filter(order=>orderTypeValue(order)==='SISTEMÁTICA').length;
-    if(!total&&!backlogTotal){toast('O banco de SISTEMÁTICAS e o backlog já estão vazios');return;}
+    if(!total&&!backlogTotal&&!window.PSMSapImport.groups.systematic.some(key=>state.sapImportSources?.[key])){toast('O banco de SISTEMÁTICAS e o backlog já estão vazios');return;}
     if(confirm(`Tem certeza que deseja apagar ${total} ordem(ns) do catálogo e ${backlogTotal} ordem(ns) sistemática(s) do backlog?`)){
       const removed=clearSystematicData();
       log('Banco de SISTEMÁTICAS limpo',`${removed.catalogTotal} ordens foram removidas do catálogo e ${removed.backlogTotal} ordem(ns) sistemática(s) foram removidas do backlog.`);
-      render();renderBulkOrderResult(null);toast(`SISTEMÁTICAS limpas · ${removed.backlogTotal} removida(s) do backlog`);
+      render();renderSapImportSlots();sapFeedback('systematic','');renderBulkOrderResult(null);toast(`SISTEMÁTICAS limpas · ${removed.backlogTotal} removida(s) do backlog`);
     }
   };
   $('#btnSaveProject').onclick=exportProject;
   $('#btnPromanBacklogSaveProject').onclick=exportProject;
-  $('#btnPromanBacklogOpenProject').onclick=()=>$('#projectFileInput').click();
-  $('#btnDailyOpenProject').onclick=()=>$('#projectFileInput').click();
+  $('#btnPromanBacklogOpenProject').onclick=openPsmFilePicker;
+  $('#btnDailyOpenProject').onclick=openPsmFilePicker;
+  $('#btnOpenProject').onclick=openPsmFilePicker;
   $('#btnPromanBacklogTheme').onclick=()=>$('#btnTheme').click();
   $('#btnPromanBacklogFullscreen').onclick=()=>$('#btnFullscreen').click();
-  $('#projectFileInput').addEventListener('change',e=>{const file=e.target.files[0];if(file)importProject(file).catch(err=>{console.error(err);toast(err.message);});e.target.value='';});
+  $('#projectFileInput').addEventListener('change',e=>{
+    const file=e.target.files[0];e.target.value='';
+    if(file)importProject(file).catch(err=>{console.error(err);toast(err.message);}).finally(()=>applyAccessModeUI());
+    else applyAccessModeUI();
+  });
+  $('#projectFileInput').addEventListener('cancel',()=>applyAccessModeUI());
   $('#btnExport').onclick=exportExcel;
   $('#btnEmailReport').onclick=emailCompleteReport;
   ['#btnOpenActivity','#btnOpenActivity2'].forEach(id=>$(id).onclick=()=>openDialog());
@@ -1987,26 +2389,112 @@ function wire(){
     cancelGlobalSearchRender();
     state.filters=emptyFilterState();
     state.lastFilterChanged='';
-    state.capacityConsumptionOffice='';
     $('#globalSearch').value='';
     updateGlobalSearchCount();
     save();
     render();
-    toast('Todos os filtros foram limpos');
+    toast('Filtros gerais limpos');
   };
   $('#ordersBody').onclick=e=>{
+    const materialToggle=e.target.closest('[data-material-toggle]');
+    if(materialToggle){
+      const id=materialToggle.dataset.materialToggle;
+      if(expandedMaterialOrders.has(id))expandedMaterialOrders.delete(id);
+      else{expandedMaterialOrders.clear();expandedMaterialOrders.add(id);}
+      renderTable();
+      document.querySelector(`[data-material-toggle="${CSS.escape(id)}"]`)?.focus({preventScroll:true});
+      return;
+    }
     if(isViewerMode())return;
+    const resetCost=e.target.closest('[data-reset-order-cost]');
+    if(resetCost){
+      const order=state.orders.find(item=>item.id===resetCost.dataset.resetOrderCost);
+      if(order){delete order.custoManual;updateOrderMaterialCost(order);log('Custo recalculado',`OS ${order.ordem}: custo atualizado pela soma dos materiais.`);render();}
+      return;
+    }
+    const addMaterial=e.target.closest('[data-material-add]'),removeMaterial=e.target.closest('[data-material-remove]');
+    if(addMaterial){
+      const order=state.orders.find(item=>item.id===addMaterial.dataset.materialAdd);
+      if(!order)return;
+      if(!Array.isArray(order.materials))order.materials=[];
+      order.materials.push(normalizeOrderMaterial({situacao:'—'}));
+      updateOrderMaterialCost(order);
+      log('Material adicionado',`OS ${order.ordem}: nova linha de material.`);
+      render();
+      document.querySelector(`[data-material-order="${CSS.escape(order.id)}"][data-material-index="${order.materials.length-1}"][data-material-field="material"]`)?.focus({preventScroll:true});
+      return;
+    }
+    if(removeMaterial){
+      const order=state.orders.find(item=>item.id===removeMaterial.dataset.materialRemove);
+      const index=Number(removeMaterial.dataset.materialIndex);
+      if(!Array.isArray(order?.materials)||!order.materials[index]||!confirm('Remover este material da ordem?'))return;
+      const [removed]=order.materials.splice(index,1);
+      updateOrderMaterialCost(order);
+      log('Material removido',`OS ${order.ordem}: ${removed.material||'material sem código'}.`);
+      render();
+      return;
+    }
     const edit=e.target.dataset.edit,del=e.target.dataset.delete;
     if(edit)openDialog(state.orders.find(o=>o.id===edit));
     if(del&&confirm('Excluir esta atividade?')){const o=state.orders.find(x=>x.id===del);state.orders=state.orders.filter(x=>x.id!==del);log('Atividade excluída',`OS ${o?.ordem||''} removida.`);save();render();}
   };
   $('#ordersBody').onchange=e=>{
     if(isViewerMode())return;
+    const materialOrderId=e.target.dataset.materialOrder;
+    if(materialOrderId){
+      const order=state.orders.find(item=>item.id===materialOrderId);
+      const index=Number(e.target.dataset.materialIndex);
+      const item=order?.materials?.[index];
+      const field=e.target.dataset.materialField;
+      const config=materialFields.find(definition=>definition.key===field);
+      if(!item||!config||field==='situacao'||field==='deposito')return;
+      const before=materialFieldValue(item,field);
+      const after=config.currency?Math.max(0,currencyNumber(e.target.value)):config.number?Math.max(0,num(e.target.value)):normalize(e.target.value);
+      if(field==='valorTotal'){
+        if(!num(item.quantidade)){
+          e.target.value=fmtMaterialBRL.format(0);
+          toast('Informe a quantidade necessária para alterar o valor total.');
+          return;
+        }
+        item.valorUnitario=after/num(item.quantidade);
+      }else item[field]=after;
+      if(field==='material'){
+        if(before!==after)Object.assign(item,window.PSMSapImport.lookupMaterial(state.sapImportSources||{},order.ordem,after));
+      }
+      if(field==='material'||field==='quantidade'){
+        window.PSMSapImport.refreshMaterialStatuses([order],state.sapImportSources||{});
+        const status=e.target.closest('tr')?.querySelector('[data-material-status]');
+        if(status){status.textContent=item.situacao;status.title=materialStatusTitle(item);}
+        const deposit=e.target.closest('tr')?.querySelector('[data-material-deposit]');
+        if(deposit)deposit.textContent=item.deposito||'';
+      }
+      updateOrderMaterialCost(order);
+      // Mantém a linha e o foco ao alternar entre os campos do material.
+      e.target.closest('tr')?.querySelectorAll('[data-material-field]').forEach(control=>{
+        const key=control.dataset.materialField;
+        const value=materialFieldValue(item,key);
+        control.value=key==='valorUnitario'||key==='valorTotal'?formatMaterialValue(key,value):value;
+      });
+      const costCell=document.querySelector(`[data-order-cost="${CSS.escape(order.id)}"]`);
+      const materialCost=document.querySelector(`[data-material-cost="${CSS.escape(order.id)}"]`);
+      if(costCell){
+        const editable=costCell.querySelector('[data-order-number-field="custo"]');
+        if(editable){editable.textContent=fmtMaterialBRL.format(order.custo);editable.dataset.orderNumberBefore=String(order.custo);}
+        else costCell.textContent=fmtMaterialBRL.format(order.custo);
+      }
+      if(materialCost)materialCost.textContent=fmtMaterialBRL.format(materialSubtotal(order));
+      if(before!==materialFieldValue(item,field)){
+        log('Material atualizado',`OS ${order.ordem}: ${config.label} do material ${item.material||index+1} atualizado.`);
+        renderCapacityConsumption();
+      }
+      return;
+    }
     const numberId=e.target.dataset.orderNumberId,numberField=e.target.dataset.orderNumberField;
     if(numberId&&['maoObra','duracao','custo'].includes(numberField)){
       const order=state.orders.find(o=>o.id===numberId);if(!order)return;
-      const before=num(order[numberField]),after=Math.max(0,num(e.target.value));
-      order[numberField]=numberField==='maoObra'?Math.round(after):after;
+      const before=num(order[numberField]),after=Math.max(0,numberField==='custo'?currencyNumber(e.target.value):num(e.target.value));
+      if(numberField==='custo')setOrderCost(order,after);
+      else order[numberField]=numberField==='maoObra'?Math.round(after):after;
       if(numberField!=='custo')order.hh=num(order.duracao)*num(order.maoObra);
       const label=numberField==='maoObra'?'Mão de obra':numberField==='duracao'?'Duração':'Custo';
       log(`${label} alterado`,numberField==='custo'?`OS ${order.ordem}: ${fmtBRL.format(before)} → ${fmtBRL.format(order.custo)}.`:`OS ${order.ordem}: ${fmtNum.format(before)} → ${fmtNum.format(order[numberField])}. HH recalculado para ${fmtNum.format(order.hh)}.`);
@@ -2020,8 +2508,21 @@ function wire(){
     if(isViewerMode())return;
     const target=e.target.closest?.('[data-order-number-id][contenteditable="true"]');if(!target)return;
     const order=state.orders.find(o=>o.id===target.dataset.orderNumberId),field=target.dataset.orderNumberField;if(!order||!['maoObra','duracao','custo'].includes(field))return;
-    const before=num(target.dataset.orderNumberBefore),after=Math.max(0,num(target.textContent));
-    order[field]=field==='maoObra'?Math.round(after):after;if(field!=='custo')order.hh=num(order.duracao)*num(order.maoObra);
+    const before=num(target.dataset.orderNumberBefore),after=Math.max(0,field==='custo'?currencyNumber(target.textContent):num(target.textContent));
+    if(field==='custo'){
+      if(Math.abs(before-after)>=0.005){
+        setOrderCost(order,after);
+        log('Custo alterado',`OS ${order.ordem}: ${fmtMaterialBRL.format(before)} → ${fmtMaterialBRL.format(order.custo)}.`);
+        renderCapacityConsumption();
+        const subtotalButton=document.querySelector('[data-reset-order-cost="'+CSS.escape(order.id)+'"]');
+        if(subtotalButton)subtotalButton.hidden=order.custoManual==null;
+      }
+      target.textContent=fmtMaterialBRL.format(order.custo);
+      target.dataset.orderNumberBefore=String(order.custo);
+      target.title=order.custoManual!=null?'Custo ajustado manualmente':'Clique para editar o custo';
+      return;
+    }
+    else{order[field]=field==='maoObra'?Math.round(after):after;order.hh=num(order.duracao)*num(order.maoObra);}
     const label=field==='maoObra'?'Mão de obra':field==='duracao'?'Duração':'Custo';
     if(before!==order[field])log(`${label} alterado`,field==='custo'?`OS ${order.ordem}: ${fmtBRL.format(before)} → ${fmtBRL.format(order.custo)}.`:`OS ${order.ordem}: ${fmtNum.format(before)} → ${fmtNum.format(order[field])}. HH recalculado para ${fmtNum.format(order.hh)}.`);
     save();render();if(before!==order[field])toast(`${label} atualizado`);
@@ -2036,9 +2537,14 @@ function wire(){
     save();render();if(before!==after)toast('Ordem atualizada');
   });
   $('#ordersBody').addEventListener('keydown',e=>{
+    if(e.target.matches?.('[data-material-field="material"]')&&e.key==='Enter'){
+      e.preventDefault();
+      e.target.blur();
+      return;
+    }
     if(!e.target.matches?.('[contenteditable="true"][data-order-number-id],[contenteditable="true"][data-order-inline-id]'))return;
     if(e.key==='Enter'){e.preventDefault();e.target.blur();}
-    if(e.key==='Escape'){e.preventDefault();e.target.textContent=e.target.dataset.orderNumberId?fmtNum.format(num(e.target.dataset.orderNumberBefore)):e.target.dataset.orderInlineBefore;e.target.blur();}
+    if(e.key==='Escape'){e.preventDefault();e.target.textContent=e.target.dataset.orderNumberId?(e.target.dataset.orderNumberField==='custo'?fmtMaterialBRL:fmtNum).format(num(e.target.dataset.orderNumberBefore)):e.target.dataset.orderInlineBefore;e.target.blur();}
   });
   $('#ordersBody').addEventListener('pointerdown',event=>{
     if(isViewerMode())return;
@@ -2094,14 +2600,14 @@ function wire(){
   $('#prevPage').onclick=()=>{state.page=Math.max(1,state.page-1);renderTable();};
   $('#nextPage').onclick=()=>{state.page++;renderTable();};
   $('#btnClearOrders').onclick=()=>{
-    if(!state.orders.length){toast('O banco de ordens já está vazio');return;}
+    if(!state.orders.length&&!window.PSMSapImport.groups.complementares.some(key=>state.sapImportSources?.[key])){toast('O banco de ordens já está vazio');return;}
     const total=state.orders.length;
     if(confirm(`Tem certeza que deseja apagar todas as ${total} ordens? Esta ação não apaga o catálogo SISTEMÁTICAS, HH disponível, Quadro QPP nem atas.`)){
       captureSelectedDailyWeekOrders();
       clearTimeout(dailyArchiveSaveTimer);dailyArchiveSaveTimer=0;
-      state.orders=[];state.page=1;state.filters=emptyFilterState();$('#globalSearch').value='';
+      state.orders=[];state.sapImportSources=window.PSMSapImport.clearGroup(state.sapImportSources,'complementares');state.page=1;state.filters=emptyFilterState();$('#globalSearch').value='';
       log('Banco de ordens limpo',`${total} ordens foram removidas. O catálogo SISTEMÁTICAS e a Programação diária já fixada foram preservados.`);
-      save();render();toast('Banco de ordens limpo · Programação diária preservada');
+      save();render();renderSapImportSlots();sapFeedback('complementares','');toast('Banco de ordens limpo · Programação diária preservada');
     }
   };
   $('#btnClearHistory').onclick=()=>{$('#clearHistoryForm')?.reset();setAccessMessage('#clearHistoryError');$('#clearHistoryDialog')?.showModal();};
@@ -2110,28 +2616,62 @@ function wire(){
   wireQppBoard();wireMeetings();
 }
 
-function initializeApp(){
+async function initializeApp(){
   window.addEventListener('psm:sync-status',updateServerSyncStatus);
+  const modeButtons=['#btnModeViewer','#btnModePresentation','#btnOpenUserAdmin'].map(id=>$(id));
+  modeButtons.forEach(button=>{if(button)button.disabled=true;});
   updatePlanningWeek();
-  load();
+  let hasSavedData;
+  try{hasSavedData=await load();}
+  catch(error){
+    updateLocalSaveStatus('error','Não foi possível recuperar o projeto');
+    const note=document.querySelector('.mode-gate-note');
+    if(note)note.textContent='Não foi possível recuperar os dados locais. Reabra o navegador e tente novamente.';
+    document.querySelectorAll('#modeGate button').forEach(button=>{button.disabled=true;});
+    return;
+  }
+  localProjectExisted=hasSavedData;
+  try{localBackupAvailable=Boolean(await window.PSMStorage.readLargeProject(SERVER_BACKUP_KEY));}catch(error){console.warn('Cópia anterior indisponível.',error);}
   loadDailyPreferences();
   ensureQppBoard();
   ensureMeetings();
-  if(!state.orders.length){
-    state.orders=sampleOrders.map(o=>normalizeOrderRecord({...o,id:uid()}));
-    state.capacity=sampleCapacity;
-    log('Dados de demonstração','Amostra inicial carregada. Importe sua planilha para substituir a base.');
-  }
   if(localStorage.getItem('psm-theme')==='light')document.documentElement.classList.add('light');
   wire();
   wireRequestedImprovements();
   wireAccessModes();
-  render();
-  // Inicializa a barra geral e o conjunto de filtros exclusivos do Dashboard.
-  switchViewContext('dashboard');
-  startServerSync().catch(error=>{
-    console.error(error);
-    updateServerSyncStatus({detail:{state:'error',text:'Servidor indisponível — usando cópia local',error:error?.message}});
+  wireUndoShortcut();
+  window.PSMActivityPaste.wire();
+  $('#btnDownloadLocalBackup')?.addEventListener('click',async()=>{
+    if(!hasPresentationAccess())return;
+    try{
+      const data=await window.PSMStorage.readLargeProject(SERVER_BACKUP_KEY);
+      if(data)await window.PSMProject.save(JSON.parse(data),'PSM_Anterior_Sincronizacao.psm');
+    }catch(error){toast('Não foi possível recuperar a cópia anterior.');}
   });
+  $('#btnSyncNow')?.addEventListener('click',async()=>{
+    const button=$('#btnSyncNow');button.disabled=true;
+    try{await window.PSMServerSync.refresh();toast('Dados sincronizados');}
+    catch(error){toast(error.message||'Falha na sincronização');}
+    finally{button.disabled=false;}
+  });
+  async function connect(){
+    $('#btnRetryConnection').hidden=true;
+    const result=await window.PSMServerSync.start({
+      getSnapshot:getSharedProjectData,onSnapshot:applySharedProjectData,
+      getUser:()=>currentAuditUser().username,canApplyRemote:()=>!isEditingSharedData()
+    });
+    if(!result.ready){
+      $('#btnRetryConnection').hidden=false;
+      return;
+    }
+    appInitialized=true;
+    modeButtons.forEach(button=>{if(button)button.disabled=false;});
+    render();
+    switchViewContext('dashboard');
+    window.PSMUndo.reset(undoSections());
+    undoReady=true;
+  }
+  $('#btnRetryConnection').addEventListener('click',connect);
+  await connect();
 }
 initializeApp();

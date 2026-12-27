@@ -8,6 +8,9 @@
   let getSnapshot = null;
   let onSnapshot = null;
   let getUser = null;
+  let canApplyRemote = () => true;
+  let reading = false;
+  let refreshNeeded = false;
   let ready = false;
   let started = false;
   let applyingRemote = false;
@@ -18,12 +21,15 @@
   let reconnectTimer = 0;
   let realtimeConnected = false;
   let pending = null;
-  let lastSavedFingerprint = '';
   let lastRevision = 0;
   let lastUpdatedAt = '';
   let baseSnapshot = null;
+  let localBaseline = null;
+  let baselineMatchesServer = false;
+  let lastStatus='';
 
   function emit(state, text, extra = {}) {
+    lastStatus=state;
     global.dispatchEvent(new CustomEvent('psm:sync-status', {
       detail: { state, text, ...extra }
     }));
@@ -52,10 +58,6 @@
       && !/COLE_AQUI|YOUR_|EXEMPLO/i.test(value.publishableKey);
   }
 
-  function fingerprint(snapshot) {
-    try { return JSON.stringify(snapshot); } catch { return ''; }
-  }
-
   function cloneSnapshot(value) {
     if (value === undefined) return undefined;
     try { return global.structuredClone ? global.structuredClone(value) : JSON.parse(JSON.stringify(value)); }
@@ -81,10 +83,13 @@
 
   function arrayItemKey(item, path) {
     if (!isPlainObject(item)) return '';
+    if (clean(item.dailyArchiveKey)) return `ARCHIVE:${clean(item.dailyArchiveKey)}`;
+    if (item.year && item.week !== undefined) return `WEEK:${item.year}:${item.week}`;
     if (clean(item.id)) return `ID:${clean(item.id)}`;
     if (item.week !== undefined && item.week !== null) return `WEEK:${item.week}`;
     if (clean(item.ordem)) return `ORDER:${clean(item.ordem).toUpperCase()}`;
     if (clean(item.area) && clean(item.oficina)) return `CAPACITY:${clean(item.area).toUpperCase()}|${clean(item.oficina).toUpperCase()}`;
+    if (path[path.length - 1] === 'materials' && clean(item.material)) return `MATERIAL:${clean(item.material)}`;
     if (clean(item.date) && (clean(item.tag) || clean(item.what) || clean(item.os))) return `ACTION:${clean(item.date)}|${clean(item.tag).toUpperCase()}|${clean(item.what).toUpperCase()}|${clean(item.os).toUpperCase()}`;
     if (path[path.length - 1] === 'days' && clean(item.date)) return `DAY:${clean(item.date)}`;
     return '';
@@ -102,8 +107,12 @@
 
   function mergeKeyedArrays(base, local, remote, path) {
     const baseMap = keyedArrayMap(base, path), localMap = keyedArrayMap(local, path), remoteMap = keyedArrayMap(remote, path);
-    if (!baseMap || !localMap || !remoteMap) return cloneSnapshot(local);
-    const orderedKeys = [...remoteMap.keys(), ...localMap.keys()].filter((key, index, list) => list.indexOf(key) === index);
+    if (!baseMap || !localMap || !remoteMap) {
+      if(base.length===local.length&&base.length===remote.length)
+        return local.map((item,index)=>mergeSnapshotValue(base[index],item,remote[index],[...path,String(index)]));
+      return cloneSnapshot(local);
+    }
+    const orderedKeys = [...new Set([...remoteMap.keys(), ...localMap.keys()])];
     const merged = [];
     orderedKeys.forEach(key => {
       const hasBase = baseMap.has(key), hasLocal = localMap.has(key), hasRemote = remoteMap.has(key);
@@ -178,11 +187,11 @@
     return snapshot;
   }
 
-  async function readLatestRow() {
+  async function readLatestRow(metadataOnly=false) {
     if (!client || !config) return null;
     const { data, error } = await client
       .from(config.table)
-      .select('workspace_id,payload,revision,updated_at,updated_by,client_id')
+      .select(metadataOnly?'revision':'workspace_id,payload,revision,updated_at,updated_by,client_id')
       .eq('workspace_id', config.workspaceId)
       .maybeSingle();
     if (error) throw error;
@@ -190,17 +199,23 @@
   }
 
   async function fetchLatest(options = {}) {
-    if (!client || !config) return null;
+    if (!client || !config || reading) return null;
+    if(!options.initial&&(saving||pending||!canApplyRemote())){refreshNeeded=true;return null;}
+    reading=true;
+    try{
+    if(!options.initial&&!options.force&&!refreshNeeded){
+      const metadata=await readLatestRow(true);
+      if(!metadata||Number(metadata.revision)<=lastRevision){
+        if(metadata&&lastStatus==='error')emit('online',`Servidor conectado · revisão ${lastRevision}`,{revision:lastRevision});
+        return metadata;
+      }
+    }
     const data = await readLatestRow();
     if (!data?.payload) return null;
+    if(!options.initial&&(saving||pending||!canApplyRemote())){refreshNeeded=true;return null;}
 
     const revision = Number(data.revision) || 0;
-    if (!options.initial && !options.force && revision && revision <= lastRevision) return data;
-    lastRevision = revision;
-    lastUpdatedAt = data.updated_at || lastUpdatedAt;
-    lastSavedFingerprint = fingerprint(data.payload);
-    baseSnapshot = cloneSnapshot(data.payload);
-    pending = null;
+    if (!options.initial && !options.force && !refreshNeeded && revision && revision <= lastRevision) return data;
 
     applyingRemote = true;
     try {
@@ -210,19 +225,29 @@
         updatedAt: data.updated_at,
         updatedBy: data.updated_by || ''
       });
+      lastRevision = revision;
+      lastUpdatedAt = data.updated_at || lastUpdatedAt;
+      baseSnapshot = cloneSnapshot(data.payload);
+      localBaseline = cloneSnapshot(getSnapshot?.()||data.payload);
+      baselineMatchesServer=true;
+      refreshNeeded=false;
     } finally {
       applyingRemote = false;
     }
 
     const suffix = data.updated_by ? ` por ${data.updated_by}` : '';
-    emit('online', options.initial ? `Dados carregados do servidor · revisão ${revision}` : `Atualizado${suffix}`, { revision });
+    emit('online', options.initial ? `Dados carregados do servidor · revisão ${revision}` : `Atualizado${suffix} · revisão ${revision}`, { revision });
     return data;
+    }finally{
+      reading=false;
+      if(pending&&ready&&!saveTimer&&!saving)saveTimer=global.setTimeout(()=>flush().catch(()=>{}),config.saveDebounceMs);
+    }
   }
 
   async function fetchLatestAfterPending(options = {}) {
     // Nunca substitui uma alteração local que ainda está sendo enviada.
     // Se já houver um envio em andamento, uma próxima notificação/foco fará a leitura.
-    if (saving) return null;
+    if (saving||reading||!canApplyRemote()) {refreshNeeded=true;return null;}
     if (pending) await flush();
     if (saving || pending) return null;
     return fetchLatest(options);
@@ -270,6 +295,7 @@
       .on('broadcast', { event: 'data-updated' }, message => {
         const payload = message?.payload || {};
         if (payload.workspaceId !== config.workspaceId || payload.clientId === clientId) return;
+        refreshNeeded=true;
         fetchLatestAfterPending().catch(error => {
           console.error('Falha ao receber atualização do servidor.', error);
           emit('error', 'Falha ao receber atualização');
@@ -312,9 +338,8 @@
   function startPolling() {
     global.clearInterval(pollTimer);
     pollTimer = global.setInterval(() => {
-      // O canal em tempo real já avisa quando há mudança. Consultar toda a base
-      // enquanto ele está ativo apenas consome rede e pode travar aparelhos lentos.
-      if (!ready || saving || realtimeConnected) return;
+      // Consulta apenas a revisão quando não há uma atualização pendente.
+      if (!ready || saving) return;
       fetchLatestAfterPending()
         .catch(error => {
           console.error('Falha na atualização periódica.', error);
@@ -323,7 +348,7 @@
     }, config.pollIntervalMs);
   }
 
-  async function writeSnapshot(snapshot, updatedBy = '', snapshotFingerprint = '', expectedRevision = lastRevision) {
+  async function writeSnapshot(snapshot, updatedBy = '', expectedRevision = lastRevision) {
     const row = {
       workspace_id: config.workspaceId,
       payload: snapshot,
@@ -342,17 +367,17 @@
     } else {
       result = await client
         .from(config.table)
-        .upsert(row, { onConflict: 'workspace_id' })
+        .insert(row)
         .select('revision,updated_at')
         .single();
     }
     const { data, error } = result;
+    if (error?.code==='23505'&&expectedRevision===0)return {conflict:true};
     if (error) throw error;
     if (!data && expectedRevision > 0) return { conflict: true };
 
     lastRevision = Number(data?.revision) || lastRevision;
     lastUpdatedAt = data?.updated_at || lastUpdatedAt;
-    lastSavedFingerprint = snapshotFingerprint || fingerprint(snapshot);
     baseSnapshot = cloneSnapshot(snapshot);
     if (channel && realtimeConnected) {
       channel.send({
@@ -375,39 +400,43 @@
   async function flush() {
     global.clearTimeout(saveTimer);
     saveTimer = 0;
-    if (!ready || saving || !pending) return false;
+    if (!ready || saving || reading || !pending) return false;
+    global.clearTimeout(retryTimer);
+    retryTimer=0;
 
     const job = pending;
     pending = null;
     // A serialização de bases grandes acontece somente depois do debounce,
     // fora do clique/digitação que solicitou o salvamento.
     const localSnapshot = cloneSnapshot(job.snapshot);
-    const jobFingerprint = fingerprint(localSnapshot);
-    if (!jobFingerprint || jobFingerprint === lastSavedFingerprint) {
+    if (valuesEqual(localSnapshot,localBaseline)) {
       emit('online', `Dados sincronizados · revisão ${lastRevision}`, { revision: lastRevision });
+      if(refreshNeeded&&canApplyRemote())global.setTimeout(()=>fetchLatestAfterPending({force:true}).catch(()=>{}),0);
       return false;
     }
     saving = true;
     emit('saving', 'Salvando no servidor…');
     try {
       let mergedSnapshot = localSnapshot;
-      let mergeBase = cloneSnapshot(job.baseSnapshot) || {};
+      let mergeBase = cloneSnapshot(localBaseline||baseSnapshot) || {};
       let saved = false;
       for (let attempt = 0; attempt < 4; attempt += 1) {
         const remoteRow = await readLatestRow();
         const remoteSnapshot = cloneSnapshot(remoteRow?.payload) || {};
         const remoteRevision = Number(remoteRow?.revision) || 0;
-        if (!valuesEqual(remoteSnapshot, mergeBase)) mergedSnapshot = mergeSnapshots(mergeBase, mergedSnapshot, remoteSnapshot);
+        const unchangedServer=attempt===0&&baselineMatchesServer&&valuesEqual(remoteSnapshot,baseSnapshot);
+        if (!unchangedServer&&!valuesEqual(remoteSnapshot, mergeBase)) mergedSnapshot = mergeSnapshots(mergeBase, mergedSnapshot, remoteSnapshot);
         mergedSnapshot = stabilizeMergedSnapshot(mergedSnapshot);
         mergeBase = remoteSnapshot;
-        const mergedFingerprint = fingerprint(mergedSnapshot);
-        const result = await writeSnapshot(mergedSnapshot, job.updatedBy, mergedFingerprint, remoteRevision);
+        const result = await writeSnapshot(mergedSnapshot, job.updatedBy, remoteRevision);
         if (result?.conflict) continue;
         saved = true;
         break;
       }
       if (!saved) throw new Error('Outra atualização chegou ao mesmo tempo. Tentando novamente.');
-      if (!pending && !valuesEqual(mergedSnapshot, localSnapshot)) {
+      localBaseline=localSnapshot;
+      baselineMatchesServer=valuesEqual(mergedSnapshot,localSnapshot);
+      if (!pending && !valuesEqual(mergedSnapshot, localSnapshot) && canApplyRemote()) {
         applyingRemote = true;
         try {
           await onSnapshot?.(cloneSnapshot(mergedSnapshot), {
@@ -417,11 +446,15 @@
             updatedAt: lastUpdatedAt,
             updatedBy: job.updatedBy || ''
           });
+          localBaseline=cloneSnapshot(getSnapshot?.()||mergedSnapshot);
+          baselineMatchesServer=true;
+          refreshNeeded=false;
         } finally {
           applyingRemote = false;
         }
       }
-      emit('online', 'Dados salvos no servidor', { revision: lastRevision });
+      else if (!valuesEqual(mergedSnapshot,localSnapshot))refreshNeeded=true;
+      emit('online', `Dados salvos no servidor · revisão ${lastRevision}`, { revision: lastRevision });
       return true;
     } catch (error) {
       console.error('Falha ao salvar no servidor.', error);
@@ -431,15 +464,18 @@
       return false;
     } finally {
       saving = false;
-      if (pending && ready && !saveTimer) {
+      if (pending && ready && !saveTimer && !retryTimer) {
         saveTimer = global.setTimeout(() => flush().catch(() => {}), config.saveDebounceMs);
+      }
+      else if(refreshNeeded&&!pending&&canApplyRemote()){
+        global.setTimeout(()=>fetchLatestAfterPending({force:true}).catch(()=>{}),0);
       }
     }
   }
 
   function queueSave(snapshot, updatedBy = '') {
     if (!isConfigured() || applyingRemote || !snapshot) return false;
-    pending = { snapshot, updatedBy, baseRevision: lastRevision, baseSnapshot };
+    pending = { snapshot, updatedBy };
     if (!ready) return true;
     emit('saving', 'Alterações aguardando envio…');
     global.clearTimeout(saveTimer);
@@ -449,9 +485,15 @@
 
   async function refresh() {
     if (!client || !config) throw new Error('Servidor ainda não inicializado.');
+    if(saving||reading||!canApplyRemote())throw new Error('Aguarde o fim da edição ou do salvamento e tente novamente.');
     emit('connecting', 'Buscando a revisão mais recente…');
-    const data = await fetchLatestAfterPending({ initial: !ready, force: true });
-    if (!data) throw new Error('Nenhuma base compartilhada encontrada no servidor.');
+    let data;
+    try{data=await fetchLatestAfterPending({ initial: !ready, force: true });}
+    catch(error){emit('error','Falha na atualização — cópia local preservada');throw error;}
+    if (!data) {
+      emit('error','Atualização pendente — tente novamente');
+      throw new Error('Atualização pendente. Tente novamente.');
+    }
     const wasReady = ready;
     ready = true;
     if (!wasReady) {
@@ -472,13 +514,16 @@
     getSnapshot = options.getSnapshot;
     onSnapshot = options.onSnapshot;
     getUser = options.getUser;
+    canApplyRemote=options.canApplyRemote||(()=>true);
     config = resolvedConfig();
 
     if (!isConfigured()) {
+      started=false;
       emit('local', 'Servidor ainda não configurado');
       return { configured: false, ready: false };
     }
     if (!global.supabase?.createClient) {
+      started=false;
       emit('error', 'Biblioteca do servidor não carregou');
       return { configured: true, ready: false };
     }
@@ -502,7 +547,12 @@
         if (initialSnapshot) {
           pending = null;
           emit('saving', 'Enviando a base inicial…');
-          await writeSnapshot(initialSnapshot, getUser?.() || 'Configuração inicial');
+          const result=await writeSnapshot(initialSnapshot, getUser?.() || 'Configuração inicial',0);
+          if(result.conflict)await fetchLatest({initial:true});
+          else {
+            localBaseline=cloneSnapshot(initialSnapshot);
+            baselineMatchesServer=true;
+          }
         }
         emit('online', 'Servidor conectado', { revision: lastRevision });
       }
@@ -511,6 +561,8 @@
       connectRealtime().catch(() => {});
       return { configured: true, ready: true, revision: lastRevision };
     } catch (error) {
+      started=false;
+      ready=false;
       console.error('Falha ao iniciar sincronização.', error);
       emit('error', 'Servidor indisponível — usando cópia local', { error: error?.message || String(error) });
       return { configured: true, ready: false, error };
@@ -528,12 +580,13 @@
 
   function refreshWhenVisible() {
     if (!ready || global.document?.visibilityState === 'hidden') return;
-    fetchLatestAfterPending().catch(() => scheduleRetry());
+    fetchLatestAfterPending().catch(() => emit('error','Sem conexão — cópia local preservada'));
   }
 
   global.addEventListener('focus', refreshWhenVisible);
   global.addEventListener('pageshow', refreshWhenVisible);
   global.document?.addEventListener('visibilitychange', refreshWhenVisible);
+  global.document?.addEventListener('focusout',()=>{if(refreshNeeded)global.setTimeout(refreshWhenVisible,700);});
 
   global.addEventListener('beforeunload', () => {
     if (pending && ready && !saving) flush().catch(() => {});

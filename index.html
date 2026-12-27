@@ -7,27 +7,22 @@
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
   <title>PSM Analytics Pro</title>
-  <link rel="preconnect" href="https://cdn.jsdelivr.net" />
-  <link rel="stylesheet" href="css/style.css?v=2.18.19" />
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js"></script>
+  <link rel="stylesheet" href="css/style.css?v=2.19.10" />
+  <script src="assets/vendor/chart.umd.min.js"></script>
+  <script src="assets/vendor/xlsx.full.min.js"></script>
+  <script src="assets/vendor/html2canvas.min.js"></script>
+  <script src="assets/vendor/jspdf.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
 <body>
-  <div id="syncStartupOverlay" class="sync-startup-overlay" role="status" aria-live="polite" hidden>
-    <div class="sync-startup-card">
-      <span class="sync-startup-spinner" aria-hidden="true"></span>
-      <strong>Carregando os dados salvos…</strong>
-      <small id="syncStartupText">Buscando a base mais recente no servidor</small>
-    </div>
-  </div>
   <section id="modeGate" class="mode-gate" aria-labelledby="modeGateTitle">
     <div class="mode-gate-card">
       <div class="mode-gate-brand">
         <img src="assets/logo-votorantim-cimentos.png" alt="Votorantim Cimentos" />
         <div><span>PLANEJAMENTO SEMANAL</span><h1 id="modeGateTitle">PSM Analytics Pro</h1><p>Escolha como deseja acessar o projeto.</p></div>
       </div>
+      <p id="modeGateSyncStatus" role="status">Conectando ao servidor…</p>
+      <button id="btnRetryConnection" type="button" class="ghost" hidden>Tentar conectar novamente</button>
       <div class="mode-choice-grid">
         <button id="btnModeViewer" class="mode-choice mode-choice-viewer" type="button">
           <span class="mode-choice-icon" aria-hidden="true">◉</span>
@@ -38,7 +33,7 @@
         <button id="btnModePresentation" class="mode-choice mode-choice-presentation" type="button">
           <span class="mode-choice-icon" aria-hidden="true">◆</span>
           <strong>Apresentação</strong>
-          <small>Acesso completo a todas as telas, cadastros, importações, edições e relatórios atuais.</small>
+          <small>Entre com seu e-mail corporativo para acessar as reuniões e editar os dados.</small>
           <em>Acessar apresentação</em>
         </button>
       </div>
@@ -47,31 +42,22 @@
     </div>
   </section>
 
-  <dialog id="presentationAccessChoiceDialog" class="access-dialog access-choice-dialog">
-    <section class="access-choice-panel">
-      <header><div><span>APRESENTAÇÃO</span><h2>Escolha como deseja entrar</h2></div><button type="button" class="dialog-close" data-close-dialog="presentationAccessChoiceDialog" aria-label="Fechar">×</button></header>
-      <div class="access-choice-actions">
-        <button id="btnCorporateAccess" type="button"><strong>Email corporativo</strong><small>Use seu email corporativo</small></button>
-        <button id="btnCommonUserAccess" type="button" class="secondary"><strong>Usuário comum</strong><small>Entre com login e senha cadastrados pelo administrador</small></button>
-      </div>
-    </section>
-  </dialog>
-
   <dialog id="presentationLoginDialog" class="access-dialog">
     <form id="presentationLoginForm" method="dialog" class="access-form">
       <header><div><span>ACESSO CORPORATIVO</span><h2>Entrar na Apresentação</h2></div><button type="button" class="dialog-close" data-close-dialog="presentationLoginDialog" aria-label="Fechar">×</button></header>
-      <label>DIGITE SEU EMAIL CORPORATIVO<input id="presentationEmail" type="email" autocomplete="email" placeholder="nome@vcimentos.com" required /></label>
+      <label>E-MAIL CORPORATIVO<input id="presentationEmail" type="email" autocomplete="email" placeholder="nome@vcimentos.com" required /></label>
+      <p class="access-session-note">Acesso válido por 24 horas neste navegador.</p>
       <p id="presentationLoginError" class="access-error" role="alert" hidden></p>
       <button type="submit">ENTRAR</button>
     </form>
   </dialog>
 
-  <dialog id="commonUserLoginDialog" class="access-dialog">
-    <form id="commonUserLoginForm" class="access-form">
-      <header><div><span>USUÁRIO CADASTRADO</span><h2>Entrar com login</h2></div><button type="button" class="dialog-close" data-close-dialog="commonUserLoginDialog" aria-label="Fechar">×</button></header>
-      <label>USUÁRIO<input id="commonLoginUsername" autocomplete="username" required /></label>
-      <label>SENHA<input id="commonLoginPassword" type="password" autocomplete="current-password" required /></label>
-      <p id="commonLoginError" class="access-error" role="alert" hidden></p>
+  <dialog id="psmAccessDialog" class="access-dialog">
+    <form id="psmAccessForm" class="access-form">
+      <header><div><span>ACESSO RESTRITO</span><h2 id="psmAccessPurpose">Autorizar abertura do PSM</h2></div><button type="button" class="dialog-close" data-close-dialog="psmAccessDialog" aria-label="Fechar">×</button></header>
+      <label>E-MAIL CADASTRADO<input id="psmAccessEmail" type="email" autocomplete="email" placeholder="nome@vcimentos.com" required /></label>
+      <p class="access-session-note" id="psmAccessSessionNote">Confirme um e-mail cadastrado para substituir os dados. A autorização vale por 24 horas neste navegador.</p>
+      <p id="psmAccessError" class="access-error" role="alert" hidden></p>
       <button type="submit">ENTRAR</button>
     </form>
   </dialog>
@@ -91,14 +77,14 @@
       <header><div><span>ADMINISTRAÇÃO</span><h2>Usuários com acesso</h2></div><button type="button" class="dialog-close" data-close-dialog="userAdminDialog" aria-label="Fechar">×</button></header>
       <form id="adminUserForm" class="admin-user-form">
         <input id="adminEditingUserId" type="hidden" />
-        <label>USUÁRIO<input id="adminUserName" autocomplete="off" required /></label>
-        <label>SENHA<input id="adminUserPassword" type="password" autocomplete="new-password" placeholder="Obrigatória para novo usuário" /></label>
-        <label>TIPO DE ACESSO<select id="adminUserRole"><option value="user">USUÁRIO COMUM</option><option value="admin">ADMINISTRADOR</option></select></label>
+        <label>USUÁRIO OU E-MAIL<input id="adminUserName" autocomplete="off" required /></label>
+        <label id="adminPasswordLabel" hidden>SENHA<input id="adminUserPassword" type="password" autocomplete="new-password" placeholder="Obrigatória para novo administrador" disabled /></label>
+        <label>TIPO DE ACESSO<select id="adminUserRole"><option value="user">E-MAIL AUTORIZADO PSM</option><option value="admin">ADMINISTRADOR</option></select></label>
         <div><button id="btnCancelUserEdit" type="button" class="ghost" hidden>CANCELAR</button><button type="submit">SALVAR USUÁRIO</button></div>
       </form>
       <p id="adminUserMessage" class="access-error" role="status" hidden></p>
       <div class="admin-user-list-wrap"><table class="admin-user-list"><thead><tr><th>USUÁRIO</th><th>ACESSO</th><th>AÇÕES</th></tr></thead><tbody id="adminUserListBody"></tbody></table></div>
-      <footer><small>Cadastre aqui os usuários do acesso com login e senha.</small><button id="btnAdminLogout" type="button" class="ghost">SAIR DA ADMINISTRAÇÃO</button></footer>
+      <footer><small>Cadastre e-mails autorizados para abrir arquivos PSM e substituir os dados. A senha é exclusiva das contas administrativas.</small><button id="btnAdminLogout" type="button" class="ghost">SAIR DA ADMINISTRAÇÃO</button></footer>
     </section>
   </dialog>
 
@@ -143,7 +129,7 @@
         <button class="nav-item" data-view="promanAtaBritagem">▤ ATA 2</button>
       </nav>
       <div class="sidebar-footer-wrap">
-        <div class="sidebar-footer"><span id="saveStatus" class="status-dot" data-sync-state="connecting"></span><span id="saveStatusText">Verificando servidor…</span></div>
+        <div class="sidebar-footer"><span id="saveStatus" class="status-dot" data-save-state="saving"></span><span id="saveStatusText">Conectando ao servidor…</span></div>
         <div class="sidebar-signature">
           <strong>José Manoel Ferreira</strong>
           <a href="https://www.linkedin.com/in/jose-manoel-ferr" target="_blank" rel="noopener noreferrer">www.linkedin.com/in/jose-manoel-ferr</a>
@@ -157,7 +143,7 @@
         <div><h1 id="mainPageTitle">Dashboard PSM</h1><p id="subtitle"><span id="planningWeek">Próxima semana</span> · <span id="planningPeriod">calculando período...</span> · visão consolidada de ordens</p></div>
         <div class="top-actions">
           <button id="btnSaveProject" title="Salvar todos os dados do sistema em um arquivo PSM" data-presentation-only>Salvar PSM</button>
-          <label class="file-button" title="Abrir um PSM salvo anteriormente">Abrir PSM<input id="projectFileInput" type="file" accept=".psm,.json,application/json" hidden /></label>
+          <button id="btnOpenProject" class="file-button" type="button" title="Abrir um PSM salvo anteriormente" data-psm-restore-only hidden>Abrir PSM</button><input id="projectFileInput" type="file" accept=".psm,.json,application/json" hidden disabled />
           <button id="btnExport">Exportar Excel</button>
           <button id="btnTheme" title="Alternar tema">◐</button>
           <button id="btnFullscreen" title="Tela cheia">⛶</button>
@@ -165,12 +151,10 @@
         </div>
       </header>
 
-      <div id="syncBar" class="sync-bar" data-state="connecting" role="status" aria-live="polite">
-        <span class="sync-bar-dot" aria-hidden="true"></span>
-        <span id="mobileSyncText">Verificando a revisão do servidor…</span>
-        <button id="btnSyncNow" type="button">Atualizar agora</button>
+      <div id="syncBar" class="sync-bar" role="status" aria-live="polite">
+        <span id="mobileSyncText">Conectando ao servidor…</span>
+        <div class="sync-actions"><button id="btnDownloadLocalBackup" type="button" class="ghost" hidden data-presentation-only>Baixar cópia anterior</button><button id="btnSyncNow" type="button">Atualizar agora</button></div>
       </div>
-
       <section id="generalFilters" class="toolbar panel">
         <div class="global-search-wrap">
           <input id="globalSearch" type="search" placeholder="Pesquisar" autocomplete="off" aria-describedby="globalSearchCount" />
@@ -268,7 +252,7 @@
         </article>
         <article class="panel table-panel">
           <div class="panel-title"><h2>Detalhamento das ordens</h2><div class="panel-actions" data-presentation-only><button id="btnOpenBulkOrders" type="button" class="secondary-action">＋ Ordens em massa</button><button id="btnOpenActivity2">＋ Adicionar</button></div></div>
-          <div class="table-wrap"><table><thead><tr><th class="row-number-column" aria-label="Número da linha">Nº</th><th><button type="button" class="sort-button" data-sort="ordem" aria-sort="none">OS<span class="sort-icon">↕</span></button></th><th><button type="button" class="sort-button" data-sort="descricao" aria-sort="none">Descrição<span class="sort-icon">↕</span></button></th><th><button type="button" class="sort-button" data-sort="area" aria-sort="none">Área<span class="sort-icon">↕</span></button></th><th><button type="button" class="sort-button" data-sort="oficina" aria-sort="none">Oficina<span class="sort-icon">↕</span></button></th><th><button type="button" class="sort-button" data-sort="equipamento" aria-sort="none">Equipamento<span class="sort-icon">↕</span></button></th><th class="orders-labor-column"><button type="button" class="sort-button" data-sort="maoObra" aria-sort="none" aria-label="Ordenar por mão de obra">M.O.<span class="sort-icon">↕</span></button></th><th class="orders-duration-column"><button type="button" class="sort-button" data-sort="duracao" aria-sort="none">Duração<span class="sort-icon">↕</span></button></th><th><button type="button" class="sort-button" data-sort="hh" aria-sort="none">HH<span class="sort-icon">↕</span></button></th><th><button type="button" class="sort-button" data-sort="custo" aria-sort="none">Custo<span class="sort-icon">↕</span></button></th><th><button type="button" class="sort-button" data-sort="qpp" aria-sort="none">QPP<span class="sort-icon">↕</span></button></th><th class="order-type-column"><button type="button" class="sort-button" data-sort="tipoOrdem" aria-sort="none">Tipo<span class="sort-icon">↕</span></button></th><th><button type="button" class="sort-button" data-sort="observacoes" aria-sort="none">Observação<span class="sort-icon">↕</span></button></th><th>Ações</th></tr></thead><tbody id="ordersBody"></tbody></table></div>
+          <div class="table-wrap order-table-wrap"><table class="orders-table"><thead><tr><th class="row-number-column" aria-label="Número da linha">Nº</th><th class="order-note-date-column"><button type="button" class="sort-button" data-sort="dataNota" aria-sort="none">Data<span class="sort-icon">↕</span></button></th><th><button type="button" class="sort-button" data-sort="ordem" aria-sort="none">OS<span class="sort-icon">↕</span></button></th><th><button type="button" class="sort-button" data-sort="descricao" aria-sort="none">Descrição<span class="sort-icon">↕</span></button></th><th><button type="button" class="sort-button" data-sort="area" aria-sort="none">Área<span class="sort-icon">↕</span></button></th><th><button type="button" class="sort-button" data-sort="oficina" aria-sort="none">Oficina<span class="sort-icon">↕</span></button></th><th><button type="button" class="sort-button" data-sort="equipamento" aria-sort="none">Equipamento<span class="sort-icon">↕</span></button></th><th class="orders-labor-column"><button type="button" class="sort-button" data-sort="maoObra" aria-sort="none" aria-label="Ordenar por mão de obra">M.O.<span class="sort-icon">↕</span></button></th><th class="orders-duration-column"><button type="button" class="sort-button" data-sort="duracao" aria-sort="none">Duração<span class="sort-icon">↕</span></button></th><th><button type="button" class="sort-button" data-sort="hh" aria-sort="none">HH<span class="sort-icon">↕</span></button></th><th><button type="button" class="sort-button" data-sort="custo" aria-sort="none">Custo<span class="sort-icon">↕</span></button></th><th><button type="button" class="sort-button" data-sort="qpp" aria-sort="none">QPP<span class="sort-icon">↕</span></button></th><th class="order-type-column"><button type="button" class="sort-button" data-sort="tipoOrdem" aria-sort="none">Tipo<span class="sort-icon">↕</span></button></th><th><button type="button" class="sort-button" data-sort="observacoes" aria-sort="none">Observação<span class="sort-icon">↕</span></button></th><th class="order-actions-column">Ações</th></tr></thead><tbody id="ordersBody"></tbody></table></div>
           <div class="pagination"><button id="prevPage">Anterior</button><span id="pageInfo">Página 1</span><button id="nextPage">Próxima</button></div>
         </article>
       </section>
@@ -284,19 +268,23 @@
           <div class="imports-grid">
             <section class="import-card">
               <div class="import-card-heading"><span class="import-card-icon">⇧</span><div><h3>COMPLEMENTARES</h3><p>Importa a base principal e atualiza o backlog de ordens.</p></div></div>
-              <div class="import-card-actions">
-                <label class="file-button">Importar COMPLEMENTARES<input id="fileInput" type="file" accept=".xlsx,.xlsm,.xlsb,.xls" hidden /></label>
+              <div id="sapComplementaresSlots" class="sap-source-slots"></div>
+              <p id="sapComplementaresFeedback" class="sap-import-feedback" role="status" aria-live="polite"></p>
+              <div class="import-card-actions sap-import-actions">
+                <label class="file-button">Importar todas de uma vez<input id="fileInput" type="file" accept=".xlsx,.xlsm,.xlsb,.xls,.csv" multiple hidden /></label>
                 <button id="btnClearOrders" type="button" class="danger ghost">Limpar banco de ordens</button>
               </div>
             </section>
             <section class="import-card systematic-import-card">
               <div class="import-card-heading"><span class="import-card-icon">⇩</span><div><h3>SISTEMÁTICAS</h3><p>Carrega o catálogo para localizar e adicionar ordens em massa.</p></div></div>
-              <div class="import-card-actions">
-                <label class="file-button systematic-file-button">Carregar SISTEMÁTICAS<input id="systematicFileInput" type="file" accept=".xlsx,.xlsm,.xlsb,.xls" hidden /></label>
+              <div id="sapSystematicSlots" class="sap-source-slots"></div>
+              <p id="sapSystematicFeedback" class="sap-import-feedback" role="status" aria-live="polite"></p>
+              <div class="import-card-actions sap-import-actions">
+                <label class="file-button systematic-file-button">Importar todas de uma vez<input id="systematicFileInput" type="file" accept=".xlsx,.xlsm,.xlsb,.xls,.csv" multiple hidden /></label>
                 <span id="systematicCatalogStatus" class="systematic-catalog-status">SISTEMÁTICAS não carregada</span>
                 <button id="btnClearSystematics" type="button" class="danger ghost">Limpar banco de SISTEMÁTICAS</button>
               </div>
-              <small>Ao importar, as sistemáticas que já estão no backlog são atualizadas. Ao limpar, elas também são removidas do backlog.</small>
+              <small>As planilhas são identificadas pelos cabeçalhos. As sistemáticas ficam no catálogo até serem adicionadas em massa.</small>
             </section>
           </div>
         </article>
@@ -309,6 +297,7 @@
           <div class="panel-title daily-plan-header">
             <div><h2>Atividades QPP e Rotina da semana</h2></div>
             <div class="daily-plan-filters">
+              <label class="planning-year-filter">Ano<select id="dailyYearFilter"></select></label>
               <label>Semana<select id="dailyWeekFilter"></select></label>
               <label>Dia da semana
                 <select id="dailyDayFilter">
@@ -340,7 +329,7 @@
                 </div>
               </div>
               <button id="btnClearDailyArchive" type="button" class="danger ghost daily-clear-archive" title="Limpar somente as atividades fixadas desta semana">LIMPAR FIXADOS</button>
-              <button id="btnDailyOpenProject" type="button" class="daily-open-project" title="Abrir um PSM salvo anteriormente">ABRIR PSM</button>
+              <button id="btnDailyOpenProject" type="button" class="daily-open-project" title="Abrir um PSM salvo anteriormente" data-psm-restore-only hidden>ABRIR PSM</button>
               <button id="btnDailyTv" type="button" class="daily-tv-button" aria-pressed="false" title="Apresentar a programação ocupando toda a tela">⛶ Apresentar na TV</button>
             </div>
           </div>
@@ -352,8 +341,9 @@
       <section id="quadroView" class="view">
         <article class="panel qpp-board-panel">
           <div class="panel-title qpp-board-title">
-            <div><h2>QUADRO QPP · Mapa de 52 semanas</h2></div>
+            <div><h2>QUADRO QPP · Mapa anual</h2></div>
             <div class="qpp-board-actions">
+              <label class="planning-year-filter">Ano<select id="qppYearFilter"></select></label>
               <button id="btnPrevQppWeek" type="button" class="ghost">◀ Anterior</button>
               <div id="qppWeekMulti" class="qpp-week-multi">
                 <span>Selecionar semanas</span>
@@ -478,7 +468,7 @@
               <label>NOTA / OS<input id="promanActivityOs" inputmode="numeric" autocomplete="off" /></label>
               <label class="proman-form-wide">OBSERVAÇÕES<textarea id="promanActivityNotes" rows="4" placeholder="INFORMAÇÕES COMPLEMENTARES"></textarea></label>
             </div>
-            <div class="proman-form-actions"><button id="btnPromanCancelEdit" type="button" class="ghost">CANCELAR</button><button type="submit">SALVAR ATIVIDADE</button></div>
+            <div class="proman-form-actions"><button id="btnPastePromanActivity" type="button" class="ghost activity-paste-button">Colar informações</button><button id="btnPromanCancelEdit" type="button" class="ghost">CANCELAR</button><button type="submit">SALVAR ATIVIDADE</button></div>
           </form>
         </article>
       </section>
@@ -489,7 +479,7 @@
             <div><span>REUNIÃO PROMAN</span><h2>BACKLOG DE ATIVIDADES</h2><p>ACOMPANHE, EDITE OU EXCLUA AS AÇÕES IMPORTADAS E CADASTRADAS MANUALMENTE.</p></div>
             <div class="proman-backlog-header-actions">
               <button id="btnPromanBacklogSaveProject" type="button" data-presentation-only>SALVAR PSM</button>
-              <button id="btnPromanBacklogOpenProject" type="button">ABRIR PSM</button>
+              <button id="btnPromanBacklogOpenProject" type="button" data-psm-restore-only hidden>ABRIR PSM</button>
               <button id="btnPromanBacklogExport" type="button" class="proman-backlog-export">EXPORTAR EXCEL</button>
               <button id="btnPromanBacklogTheme" type="button" class="proman-header-icon" title="Alternar tema" aria-label="Alternar tema">◐</button>
               <button id="btnPromanBacklogFullscreen" type="button" class="proman-header-icon" title="Tela cheia" aria-label="Tela cheia">⛶</button>
@@ -535,6 +525,7 @@
       <input type="hidden" id="activityId" />
       <input type="hidden" id="activitySource" value="manual" />
       <div class="form-grid">
+        <label class="activity-primary-field">Data da nota<input id="fDataNota" type="text" readonly value="-" /></label>
         <label class="activity-primary-field">Ordem<input id="fOrdem" required /></label>
         <label class="activity-primary-field">Descrição<input id="fDescricao" required /></label>
         <label class="activity-primary-field">Área / Localização<input id="fArea" list="areasList" /></label>
@@ -544,7 +535,7 @@
         <label class="activity-primary-field">Tipo da ordem<select id="fTipoOrdem"><option selected>NÃO SISTEMÁTICA</option><option>SISTEMÁTICA</option></select></label>
         <label class="activity-primary-field">Duração (h)<input id="fDuracao" type="number" min="0" step="0.01" value="0" /></label>
         <label class="activity-primary-field">Mão de obra<input id="fMO" type="number" min="0" step="1" inputmode="numeric" value="1" /></label>
-        <label class="activity-primary-field">Custo (R$)<input id="fCusto" type="number" min="0" step="0.01" value="0" /></label>
+        <label class="activity-primary-field">Custo (R$)<input id="fCusto" type="text" inputmode="decimal" value="R$ 0,00" /></label>
         <label>HH calculado<input id="fHH" type="text" readonly value="0,0 HH" title="Duração × Mão de obra" /></label>
         <label>Grupo planejador<input id="fGrupo" /></label>
         <label>Criticidade<input id="fCriticidade" /></label>
@@ -553,8 +544,18 @@
         <label class="full">Observações<textarea id="fObs" rows="3"></textarea></label>
       </div>
       <datalist id="areasList"></datalist><datalist id="oficinasList"></datalist>
-      <div class="dialog-actions"><button type="button" id="btnCancelDialog" class="ghost">Cancelar</button><button type="submit">Salvar atividade</button></div>
+      <div class="dialog-actions"><button type="button" id="btnPastePsmActivity" class="ghost activity-paste-button">Colar informações</button><button type="button" id="btnCancelDialog" class="ghost">Cancelar</button><button type="submit">Salvar atividade</button></div>
     </form>
+  </dialog>
+
+  <dialog id="activityPasteDialog" class="access-dialog">
+    <section class="access-form">
+      <header><div><span>NOVA ATIVIDADE</span><h2>Colar informações</h2></div><button id="btnCancelActivityPaste" type="button" class="dialog-close" aria-label="Fechar">×</button></header>
+      <p id="activityPasteHint" class="activity-paste-hint"></p>
+      <textarea id="activityPasteText" rows="8" placeholder="Cole aqui os dados da atividade (Ctrl+V)..." aria-label="Informações da atividade"></textarea>
+      <p id="activityPasteFeedback" class="activity-paste-hint" role="status"></p>
+      <button id="btnApplyActivityPaste" type="button">Preencher campos</button>
+    </section>
   </dialog>
 
   <dialog id="promanTypesDialog" class="access-dialog">
@@ -621,13 +622,15 @@
   </dialog>
 
   <div id="toast" role="status"></div>
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="js/config.js?v=2.18.19"></script>
-  <script src="js/core/server-sync.js?v=2.18.19"></script>
-  <script src="js/core/storage.js?v=2.18.19"></script>
-  <script src="js/modules/project.js?v=2.18.19"></script>
-  <script src="js/modules/report.js?v=2.18.19"></script>
-  <script src="js/modules/proman.js?v=2.18.19"></script>
-  <script src="js/app.js?v=2.18.19"></script>
+  <script src="js/config.js?v=2.19.10"></script>
+  <script src="js/core/storage.js?v=2.19.10"></script>
+  <script src="js/core/server-sync.js?v=2.19.10"></script>
+  <script src="js/core/undo.js?v=2.19.10"></script>
+  <script src="js/modules/project.js?v=2.19.10"></script>
+  <script src="js/modules/report.js?v=2.19.10"></script>
+  <script src="js/modules/proman.js?v=2.19.10"></script>
+  <script src="js/modules/sap-import.js?v=2.19.10"></script>
+  <script src="js/modules/activity-paste.js?v=2.19.10"></script>
+  <script src="js/app.js?v=2.19.10"></script>
 </body>
 </html>
